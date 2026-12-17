@@ -322,4 +322,33 @@ test('Hostage spotting persists after first flash and cleared sectors confirm on
   assert.equal(SC.Lighting.isSectorClearOfHostiles(room, enemies), true);
 });
 
+test('Armory progression economy enforces steep multi-run weapon, attachment, and upgrade costs', () => {
+  const { WEAPONS, ATTACHMENTS, UPGRADE_TRACKS } = SC.Armory;
+  assert.equal(WEAPONS.mp9s.cost, 0);
+  assert.ok(WEAPONS.usp45.cost >= 700, 'Sidearm unlock should require several runs');
+  assert.ok(WEAPONS.m4a1.cost >= 1500, 'Carbine unlock should require sustained progression');
+  assert.ok(WEAPONS.m1014.cost >= 2400, 'Breacher shotgun should be mid-late progression');
+  assert.ok(WEAPONS.mk18.cost >= 4000, 'MK18 endgame SBR should be a long-term milestone');
+
+  // Strict monotonic weapon tier pricing
+  assert.ok(WEAPONS.usp45.cost < WEAPONS.m4a1.cost && WEAPONS.m4a1.cost < WEAPONS.m1014.cost && WEAPONS.m1014.cost < WEAPONS.mk18.cost);
+
+  // Every paid attachment costs at least 450 SC
+  for (const att of Object.values(ATTACHMENTS) as any[]) {
+    if (att.cost > 0) {
+      assert.ok(att.cost >= 450, `Attachment ${att.id} too cheap (${att.cost} SC)`);
+    }
+  }
+
+  // Every upgrade track scales steeply from Lv 2 to Lv 5 (>= 4500 SC total per maxed track)
+  for (const track of UPGRADE_TRACKS) {
+    assert.equal(track.costs.length, 5);
+    assert.ok(track.costs[1] >= 350, `${track.key} Lv2 too cheap`);
+    assert.ok(track.costs[4] >= 2400, `${track.key} Lv5 too cheap`);
+    const total = track.costs.reduce((a: number, b: number) => a + b, 0);
+    assert.ok(total >= 4500, `${track.key} total upgrade cost too low (${total})`);
+  }
+});
+
+
 

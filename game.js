@@ -408,69 +408,6 @@
   }
 
   /**
-   * Draws a crisp tactical cyan corner-bracket marker and subtle HOSTAGE label
-   * on civilians that have been illuminated and identified at least once.
-   */
-  function drawHostageMarker(ctx, civ, time) {
-    const pulse = 0.78 + Math.sin(time * 3.4 + (civ.cowerPhase || 0)) * 0.16;
-    const r = 17;
-    const arm = 5.5;
-
-    ctx.save();
-    ctx.translate(civ.x, civ.y);
-
-    // Soft cyan tactical halo ring
-    ctx.strokeStyle = `rgba(92, 200, 255, ${0.28 * pulse})`;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(0, 0, r - 2.5, 0, TWO_PI);
-    ctx.stroke();
-
-    // 4 L-shaped tactical corner brackets
-    ctx.strokeStyle = `rgba(116, 214, 255, ${0.88 * pulse})`;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    // Top-left
-    ctx.moveTo(-r, -r + arm);
-    ctx.lineTo(-r, -r);
-    ctx.lineTo(-r + arm, -r);
-    // Top-right
-    ctx.moveTo(r - arm, -r);
-    ctx.lineTo(r, -r);
-    ctx.lineTo(r, -r + arm);
-    // Bottom-right
-    ctx.moveTo(r, r - arm);
-    ctx.lineTo(r, r);
-    ctx.lineTo(r - arm, r);
-    // Bottom-left
-    ctx.moveTo(-r + arm, r);
-    ctx.lineTo(-r, r);
-    ctx.lineTo(-r, r - arm);
-    ctx.stroke();
-
-    // Crisp HOSTAGE micro-label above bracket
-    const label = 'HOSTAGE';
-    ctx.font = '600 8.5px "JetBrains Mono", "Fira Code", ui-monospace, monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const tw = ctx.measureText(label).width;
-    const bw = tw + 8;
-    const bh = 12;
-    const by = -r - 10;
-
-    ctx.fillStyle = 'rgba(7, 13, 20, 0.78)';
-    ctx.fillRect(-bw * 0.5, by - bh * 0.5, bw, bh);
-    ctx.strokeStyle = `rgba(92, 200, 255, ${0.55 * pulse})`;
-    ctx.lineWidth = 0.85;
-    ctx.strokeRect(-bw * 0.5, by - bh * 0.5, bw, bh);
-
-    ctx.fillStyle = `rgba(154, 228, 255, ${0.95 * pulse})`;
-    ctx.fillText(label, 0, by + 0.4);
-
-    ctx.restore();
-  }
-
-  /**
    * Draws realistic storytelling room props.
    */
   function drawProps(ctx, level, time) {
@@ -949,13 +886,16 @@
         transPreviewLine: document.getElementById('trans-preview-line'),
         transSkipHint: document.getElementById('trans-skip-hint'),
 
-        // Debrief
+        // Pause & Debrief
+        btnPauseRestart: document.getElementById('btn-pause-restart'),
         debriefTitle: document.getElementById('debrief-title'),
         debriefSubtitle: document.getElementById('debrief-subtitle'),
         debriefBadge: document.getElementById('debrief-badge'),
         debriefMetrics: document.getElementById('debrief-metrics'),
         debriefSplits: document.getElementById('debrief-splits'),
+        btnDebriefMenu: document.getElementById('btn-debrief-menu'),
         btnDebriefWb: document.getElementById('btn-debrief-wb'),
+        btnDebriefRetry: document.getElementById('btn-debrief-retry'),
       };
     }
 
@@ -1014,6 +954,10 @@
       this.dom.screenPause.classList.toggle('hidden', next !== 'paused' || this.activeModal !== null);
       this.dom.screenDebrief.classList.toggle('hidden', next !== 'gameover' || this.activeModal !== null);
       this.dom.hud.classList.toggle('hidden', next !== 'playing');
+
+      if (this.dom.btnPauseRestart) {
+        this.dom.btnPauseRestart.classList.toggle('hidden', this.mode === 'sweep');
+      }
 
       if (next === 'title') {
         this._updateTitleCareerLine();
@@ -1210,9 +1154,9 @@
       });
       document.getElementById('btn-pause-restart').addEventListener('click', (e) => {
         e.currentTarget.blur();
+        if (this.mode !== 'speedrun') return;
         SC.Audio.playUiClick(true);
-        if (this.mode === 'speedrun') this.startSpeedrun(this.speedrunDivision);
-        else this.startSweep();
+        this.startSpeedrun(this.speedrunDivision);
       });
       document.getElementById('btn-pause-menu').addEventListener('click', () => {
         SC.Audio.playUiClick(false);
@@ -1255,9 +1199,9 @@
       });
       document.getElementById('btn-debrief-retry').addEventListener('click', (e) => {
         e.currentTarget.blur();
+        if (this.mode !== 'speedrun') return;
         SC.Audio.playUiClick(true);
-        if (this.mode === 'speedrun') this.startSpeedrun(this.speedrunDivision);
-        else this.startSweep();
+        this.startSpeedrun(this.speedrunDivision);
       });
 
       // Transition card click-to-skip after 0.6s
@@ -2482,13 +2426,13 @@
         if (this.mode === 'sweep' && this.sweepRun) {
           const isCleanBreach = e.wasStunned && e.stunTimer > 0;
           const mult = this.level.difficulty.scMult;
-          let reward = Math.round((e.heavy ? 55 : 28) * mult);
+          let reward = Math.round((e.heavy ? 26 : 12) * mult);
           if (isHeadshot) {
-            reward += Math.round(10 * mult);
+            reward += Math.round(4 * mult);
             this.sweepRun.headshots++;
           }
           if (isCleanBreach) {
-            reward += Math.round(25 * mult);
+            reward += Math.round(10 * mult);
             this.sweepRun.cleanBreaches++;
             this._showToast(`CLEAN BREACH +${reward} SC`, 'success');
           }
@@ -2539,7 +2483,7 @@
         if (sec && !sec.cleared && SC.Lighting.isSectorClearOfHostiles(sec, this.level.enemies)) {
           sec.cleared = true;
           if (sec.clearLightAlpha == null) sec.clearLightAlpha = 0;
-          const secBonus = Math.round(20 * this.level.difficulty.scMult);
+          const secBonus = Math.round(10 * this.level.difficulty.scMult);
           this.sweepRun.sectorsCleared++;
           this.sweepRun.creditsEarned += secBonus;
           this.save.credits += secBonus;
@@ -2555,8 +2499,8 @@
         SC.Audio.playStairwellUnlock();
 
         const mult = this.level.difficulty.scMult;
-        const floorBonus = Math.round(65 * mult);
-        const cleanBonus = this.sweepRun.civHitsFloor === 0 ? Math.round(45 * mult) : 0;
+        const floorBonus = Math.round(35 * mult);
+        const cleanBonus = this.sweepRun.civHitsFloor === 0 ? Math.round(20 * mult) : 0;
         const totalBonus = floorBonus + cleanBonus;
 
         this.sweepRun.storiesCleared++;
@@ -2929,7 +2873,7 @@
       rec.leaderboard = rec.leaderboard.slice(0, 10);
 
       // Award small SC bonus for clean speedrun completion
-      const scGain = Math.max(15, 65 - missedHostiles * 10 - this.srCivHits * 20);
+      const scGain = Math.max(5, 30 - missedHostiles * 5 - this.srCivHits * 10);
       this.save.credits += scGain;
       SC.Armory.writeSave(this.save);
       SC.Audio.playStairwellUnlock();
@@ -2938,6 +2882,9 @@
       this.dom.debriefSubtitle.textContent = `${div.toUpperCase()} DIVISION · ${this.weaponStats.name}`;
       this.dom.debriefBadge.textContent = `+${scGain} SC`;
       this.dom.btnDebriefWb.classList.remove('hidden');
+      this.dom.btnDebriefRetry.classList.remove('hidden');
+      this.dom.btnDebriefMenu.classList.remove('btn-primary');
+      this.dom.btnDebriefMenu.classList.add('btn-ghost');
 
       this.dom.debriefMetrics.innerHTML =
         `<div class="metric-cell"><div class="metric-label">FINAL TIME</div><div class="metric-value">${formatTime(finalTime)}</div></div>` +
@@ -2974,7 +2921,7 @@
       };
 
       if (outcome === 'extracted') {
-        const extractBonus = Math.round(40 * run.storiesCleared);
+        const extractBonus = Math.round(20 * run.storiesCleared);
         run.creditsEarned += extractBonus;
         this.save.credits += extractBonus;
         SC.Audio.playStairwellUnlock();
@@ -2994,6 +2941,10 @@
       const netSc = run.creditsEarned - run.creditsFined;
       this.dom.debriefBadge.textContent = `${netSc >= 0 ? '+' : ''}${netSc} SC`;
       this.dom.btnDebriefWb.classList.remove('hidden');
+      // Sweep Mode: no Retry — every run starts fresh from Main Menu Floor 1
+      this.dom.btnDebriefRetry.classList.add('hidden');
+      this.dom.btnDebriefMenu.classList.remove('btn-ghost');
+      this.dom.btnDebriefMenu.classList.add('btn-primary');
 
       this.dom.debriefMetrics.innerHTML =
         `<div class="metric-cell"><div class="metric-label">STORIES CLEARED</div><div class="metric-value">${run.storiesCleared}</div></div>` +
@@ -3530,11 +3481,6 @@
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       this.camera.applyTransform(ctx);
 
-      // Tactical Cyan Markers on Spotted Hostages
-      for (const c of lightState.spottedHostages) {
-        drawHostageMarker(ctx, c, this.elapsedTime);
-      }
-
       // Speedrun PB Ghost Replay (faint pale-cyan translucent flashlight cone; never lights hidden geometry)
       if (this.mode === 'speedrun' && this.ghostEnabled && this.srStarted) {
         this._drawSpeedrunGhost(ctx);
@@ -3670,17 +3616,7 @@
       if (!inter) return;
       let label = '';
       if (inter.type === 'door') {
-        const d = inter.target;
-        if (d.lockedStairwell && !this.level.stairwellUnlocked) {
-          const rem = this.level.enemies.filter((e) => e.alive).length;
-          label = `LOCKED · ${rem} HOSTILES REMAINING`;
-        } else if (d.breachOnly && !d.breached) {
-          label = '[HOLD F] BREACH SECURITY';
-        } else if (d.isOpen) {
-          label = '[F] CLOSE';
-        } else {
-          label = '[F] OPEN · [HOLD F] BREACH';
-        }
+        return;
       } else if (inter.type === 'crate') {
         label = '[F] RESTOCK AMMO / MED';
       } else if (inter.type === 'workbench') {
