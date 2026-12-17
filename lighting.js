@@ -913,6 +913,202 @@
     }
   }
 
+  /* ========================================================================
+     PURE STEALTH & PERCEPTION MODULE (SC.Stealth)
+     Noise propagation, wall acoustic attenuation, room awareness, corpse
+     discovery, and enemy laser-sight detection.
+     ======================================================================== */
+  function countSegmentBarriers(x1, y1, x2, y2, opaqueSegments) {
+    if (!opaqueSegments || !opaqueSegments.length) return 0;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const totalDist = Math.hypot(dx, dy);
+    if (totalDist < 1e-3) return 0;
+    const rdx = dx / totalDist;
+    const rdy = dy / totalDist;
+
+    const hitDists = [];
+    for (let i = 0; i < opaqueSegments.length; i++) {
+      const s = opaqueSegments[i];
+      const t = raySegmentIntersect(x1, y1, rdx, rdy, s.x1, s.y1, s.x2, s.y2);
+      if (t !== null && t > 2 && t < totalDist - 2) {
+        hitDists.push(t);
+      }
+    }
+    if (!hitDists.length) return 0;
+    hitDists.sort((a, b) => a - b);
+
+    // Cluster front/back faces of a single thin wall (<= 18px) into 1 structural barrier
+    let barriers = 1;
+    let lastT = hitDists[0];
+    for (let i = 1; i < hitDists.length; i++) {
+      if (hitDists[i] - lastT > 18) {
+        barriers++;
+        lastT = hitDists[i];
+      }
+    }
+    return barriers;
+  }
+
+  function computeEffectiveHearingRange(noiseLevel, barriers) {
+    const base = Math.max(0, Number(noiseLevel) || 0);
+    const b = Math.max(0, barriers || 0);
+    const atten = b === 0 ? 1.0 : Math.max(0.45, Math.pow(0.78, b));
+    return base * atten;
+  }
+
+  function propagateNoise(nx, ny, noiseLevel, isGunshot, enemies, opaqueSegments) {
+    const alerted = [];
+    if (!enemies || !enemies.length || noiseLevel <= 0) return alerted;
+
+    const alertedRooms = new Set();
+
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e || !e.alive || e.state === 'STUNNED') continue;
+
+      const dist = Math.hypot(e.x - nx, e.y - ny);
+      if (dist > noiseLevel) continue; // fast reject before barrier count
+
+      const barriers = countSegmentBarriers(nx, ny, e.x, e.y, opaqueSegments);
+      const effRange = computeEffectiveHearingRange(noiseLevel, barriers);
+      if (dist > effRange) continue;
+
+      const intensity = Math.max(0.25, Math.min(1, 1 - dist / Math.max(1, effRange)));
+      const gain = isGunshot ? 0.55 + intensity * 0.45 : 0.35 + intensity * 0.35;
+      e.awareness = Math.min(1.0, (e.awareness || 0) + gain);
+      if (isGunshot) {
+        e.minAwareness = Math.max(e.minAwareness || 0, 0.35);
+      }
+
+      if (e.state !== 'ENGAGE' && e.state !== 'TELEGRAPH') {
+        e.state = 'ALERT';
+        e.alertTarget = {
+          x: nx,
+          y: ny,
+          timer: Math.max((e.alertTarget && e.alertTarget.timer) || 0, isGunshot ? 6.5 : 4.5),
+          reason: isGunshot ? 'gunshot' : 'noise',
+        };
+      }
+      alerted.push(e);
+      if (e.sectorId) alertedRooms.add(e.sectorId);
+    }
+
+    // Teammates inside the same room as an alerted hostile raise awareness together
+    if (alertedRooms.size > 0) {
+      for (let i = 0; i < enemies.length; i++) {
+        const other = enemies[i];
+        if (!other || !other.alive || other.state === 'STUNNED') continue;
+        if (!other.sectorId || !alertedRooms.has(other.sectorId)) continue;
+        const floorAwareness = isGunshot ? 0.65 : 0.45;
+        if ((other.awareness || 0) < floorAwareness) {
+          other.awareness = floorAwareness;
+        }
+        if (isGunshot) {
+          other.minAwareness = Math.max(other.minAwareness || 0, 0.35);
+        }
+        if (other.state !== 'ENGAGE' && other.state !== 'TELEGRAPH' && other.state !== 'ALERT') {
+          other.state = 'ALERT';
+          other.alertTarget = {
+            x: nx,
+            y: ny,
+            timer: isGunshot ? 5.5 : 4.0,
+            reason: 'room_alert',
+          };
+          alerted.push(other);
+        }
+      }
+    }
+
+    return alerted;
+  }
+
+  function canEnemySeePoint(enemy, px, py, maxRange, fovHalf, peripheralRange, opaqueSegments) {
+    if (!enemy || !enemy.alive) return false;
+    const dx = px - enemy.x;
+    const dy = py - enemy.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxRange) return false;
+    const ang = Math.atan2(dy, dx);
+    const diff = Math.abs(normalizeAngle(ang - enemy.angle));
+    if (diff > fovHalf && dist > (peripheralRange || 60)) return false;
+    return hasLineOfSight(enemy.x, enemy.y, px, py, opaqueSegments);
+  }
+
+  function checkCorpseVisibility(enemy, corpses, opaqueSegments) {
+    if (!enemy || !enemy.alive || enemy.state === 'STUNNED' || !corpses || !corpses.length) {
+      return null;
+    }
+    const awareness = enemy.awareness || 0;
+    const viewRange = 290 * (1 + 0.25 * awareness);
+    const fovHalf = 1.05 * (1 + 0.18 * awareness);
+    const peripheral = 65 + 20 * awareness;
+
+    for (let i = 0; i < corpses.length; i++) {
+      const c = corpses[i];
+      if (!c) continue;
+      if (c.discoveredBy && c.discoveredBy.has(enemy.id)) continue;
+      if (canEnemySeePoint(enemy, c.x, c.y, viewRange, fovHalf, peripheral, opaqueSegments)) {
+        if (c.discoveredBy) c.discoveredBy.add(enemy.id);
+        return c;
+      }
+    }
+    return null;
+  }
+
+  function checkLaserVisibility(enemy, laserSeg, opaqueSegments) {
+    if (!enemy || !enemy.alive || enemy.state === 'STUNNED' || !laserSeg) return null;
+    const awareness = enemy.awareness || 0;
+    const dotRange = 330 * (1 + 0.2 * awareness);
+    const beamRange = 250 * (1 + 0.2 * awareness);
+    const fovHalf = 1.08 * (1 + 0.16 * awareness);
+
+    // 1. Check bright laser dot pulled back from impact wall so wall surface neither self-occludes front LOS nor leaks through thin doors/walls
+    const bdx = laserSeg.x2 - laserSeg.x1;
+    const bdy = laserSeg.y2 - laserSeg.y1;
+    const bLen = Math.hypot(bdx, bdy);
+    if (bLen < 4) return null;
+    const ux = bdx / bLen;
+    const uy = bdy / bLen;
+    const pullBack = Math.min(3.5, bLen * 0.3);
+    const effLen = Math.max(0.5, bLen - pullBack);
+    const dotX = laserSeg.x1 + ux * effLen;
+    const dotY = laserSeg.y1 + uy * effLen;
+
+    if (canEnemySeePoint(enemy, dotX, dotY, dotRange, fovHalf, 75, opaqueSegments)) {
+      return { x: dotX, y: dotY, kind: 'dot' };
+    }
+
+    // 2. Check closest point on pulled-back beam segment + evenly spaced samples along the laser beam
+    const proj = Math.max(0, Math.min(effLen, (enemy.x - laserSeg.x1) * ux + (enemy.y - laserSeg.y1) * uy));
+    const closestX = laserSeg.x1 + ux * proj;
+    const closestY = laserSeg.y1 + uy * proj;
+    if (canEnemySeePoint(enemy, closestX, closestY, beamRange, fovHalf, 58, opaqueSegments)) {
+      return { x: closestX, y: closestY, kind: 'beam' };
+    }
+
+    const steps = 4;
+    for (let s = 1; s < steps; s++) {
+      const distAlong = effLen * (s / steps);
+      const sx = laserSeg.x1 + ux * distAlong;
+      const sy = laserSeg.y1 + uy * distAlong;
+      if (canEnemySeePoint(enemy, sx, sy, beamRange, fovHalf, 55, opaqueSegments)) {
+        return { x: sx, y: sy, kind: 'beam' };
+      }
+    }
+
+    return null;
+  }
+
+  SC.Stealth = {
+    countSegmentBarriers,
+    computeEffectiveHearingRange,
+    propagateNoise,
+    canEnemySeePoint,
+    checkCorpseVisibility,
+    checkLaserVisibility,
+  };
+
   SC.Lighting = {
     normalizeAngle,
     raySegmentIntersect,

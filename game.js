@@ -132,6 +132,7 @@
       hitFlash,
       stunSway,
       telegraph,
+      awareness,
     } = opts;
 
     const scale = heavy ? 1.18 : 1.0;
@@ -347,6 +348,90 @@
       ctx.arc(barrelTip + 2, 0, 3.2, 0, TWO_PI);
       ctx.fill();
     }
+
+    ctx.restore();
+
+    // Subtle diegetic awareness indicator drawn on illuminated hostiles ONLY (stays hidden in dark!)
+    if (!isPlayer && awareness >= 0.35) {
+      const high = awareness >= 0.65;
+      ctx.save();
+      ctx.translate(x, y - (heavy ? 18 : 15));
+      ctx.font = '700 10px ui-monospace, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = high ? 'rgba(235, 82, 70, 0.92)' : 'rgba(225, 178, 72, 0.88)';
+      ctx.fillText(high ? '!' : '?', 0, 0);
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Draws a persistent fallen hostile corpse lying flat on the floor with
+   * darkened tactical vest, splayed limbs, blood pool, and dropped weapon.
+   */
+  function drawCorpse(ctx, c) {
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.rotate(c.angle);
+
+    // Subtle dark crimson pool beneath body
+    ctx.fillStyle = 'rgba(72, 16, 18, 0.52)';
+    ctx.beginPath();
+    ctx.ellipse(-2, 1, c.heavy ? 17 : 14, c.heavy ? 11 : 9, 0.25, 0, TWO_PI);
+    ctx.fill();
+
+    // Splayed legs & boots
+    ctx.strokeStyle = '#1b1e23';
+    ctx.lineWidth = c.heavy ? 5.2 : 4.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-4, -3);
+    ctx.lineTo(-16, -6.5);
+    ctx.moveTo(-4, 3);
+    ctx.lineTo(-15, 5.5);
+    ctx.stroke();
+
+    // Splayed arms
+    ctx.strokeStyle = '#20242a';
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    ctx.moveTo(4, -7);
+    ctx.lineTo(12, -11);
+    ctx.moveTo(4, 7);
+    ctx.lineTo(10, 12);
+    ctx.stroke();
+
+    // Fallen torso / plate carrier
+    ctx.fillStyle = c.heavy ? '#181b20' : c.armor > 0 ? '#24282e' : '#1d2024';
+    ctx.beginPath();
+    ctx.roundRect(-7, -9, 15, 18, 4);
+    ctx.fill();
+    ctx.strokeStyle = '#101216';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Helmet / head resting slightly offset
+    ctx.fillStyle = c.heavy ? '#14171b' : '#22262b';
+    ctx.beginPath();
+    ctx.arc(10, 0.5, c.heavy ? 6.6 : 5.8, 0, TWO_PI);
+    ctx.fill();
+    if (c.accent && c.accent !== '#232629') {
+      ctx.strokeStyle = c.accent;
+      ctx.globalAlpha = 0.65;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(10, 0.5, 5.2, -1.1, 1.1);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // Dropped weapon lying beside corpse
+    ctx.save();
+    ctx.translate(6, 13);
+    ctx.rotate(0.45);
+    ctx.fillStyle = '#14171a';
+    ctx.fillRect(-8, -1.5, c.weaponId === 'm1014' || c.weaponId === 'm4a1' ? 18 : 13, 3);
+    ctx.restore();
 
     ctx.restore();
   }
@@ -785,6 +870,10 @@
 
       // Stairwell transition state (~2.2s sequence)
       this.transition = null;
+      this.corpses = [];
+      this.noiseRings = [];
+      this._corpseSeq = 0;
+      this._stealthToastCd = 0;
 
       // Title backdrop mini-scene
       this.titleScene = null;
@@ -1942,6 +2031,9 @@
       this.tracers = [];
       this.particles = [];
       this.flashes = [];
+      this.corpses = [];
+      this.noiseRings = [];
+      this._stealthToastCd = 0;
       this.transition = null;
       this.dom.screenTransition.classList.remove('visible');
 
@@ -2010,6 +2102,9 @@
       this.tracers = [];
       this.particles = [];
       this.flashes = [];
+      this.corpses = [];
+      this.noiseRings = [];
+      this._stealthToastCd = 0;
       const modStr = this.level.modifier ? ` · ${this.level.modifier}` : '';
       this._showToast(`FLOOR ${pad2(floorNum)} · ${this.level.layoutName}${modStr}`, 'normal');
     }
@@ -2203,8 +2298,8 @@
       SC.Textures.stampWoodSplinters(this.decals, door.cx, door.cy, breachDir, 12);
       this._spawnParticles(door.cx, door.cy, breachDir, 14, '#7d6246', 140, 0.35);
 
-      // Loud breach alerts nearby hostiles
-      this._alertEnemiesByNoise(door.cx, door.cy, 440);
+      // Loud breach alerts nearby hostiles through walls based on noise level
+      this._alertEnemiesByNoise(door.cx, door.cy, 440, false);
 
       // Stun any hostile standing directly behind the breached door (~1.8s)
       let stunnedAny = false;
@@ -2224,16 +2319,24 @@
       }
     }
 
-    _alertEnemiesByNoise(nx, ny, radius) {
-      if (!this.level) return;
-      for (const e of this.level.enemies) {
-        if (!e.alive || e.state === 'STUNNED' || e.state === 'ENGAGE') continue;
-        const d = Math.hypot(e.x - nx, e.y - ny);
-        if (d <= radius) {
-          e.state = 'ALERT';
-          e.alertTarget = { x: nx, y: ny, timer: 4.5 };
-        }
+    _alertEnemiesByNoise(nx, ny, radius, isGunshot, opaqueSegments) {
+      if (!this.level || !radius || radius <= 0) return [];
+      const segs = opaqueSegments || SC.Lighting.collectOpaqueSegments(this.level);
+
+      if (radius >= 90) {
+        if (this.noiseRings.length > 14) this.noiseRings.shift();
+        const maxLife = isGunshot ? 0.52 : 0.36;
+        this.noiseRings.push({
+          x: nx,
+          y: ny,
+          maxRadius: Math.min(radius, 520),
+          life: maxLife,
+          maxLife,
+          isGunshot: !!isGunshot,
+        });
       }
+
+      return SC.Stealth.propagateNoise(nx, ny, radius, !!isGunshot, this.level.enemies, segs);
     }
 
     _spawnParticles(x, y, baseAngle, count, color, speed, life) {
@@ -2321,8 +2424,8 @@
         ws.weaponId === 'm1014'
       );
 
-      // Sound aggro radius alerts roamers/hostiles
-      this._alertEnemiesByNoise(origin.torsoX, origin.torsoY, ws.noise);
+      // Acoustic noise propagation based on weapon noise level (attenuated by walls/doors)
+      this._alertEnemiesByNoise(origin.torsoX, origin.torsoY, ws.noise, true, opaqueSegments);
 
       let anyHit = false;
       this.srShotsFired++;
@@ -2420,8 +2523,22 @@
 
       if (e.hp <= 0 && e.alive) {
         e.alive = false;
-        e.koTimer = 0.4;
+        e.koTimer = 0;
         this.hitstopTimer = 0.032; // subtle tactile kill hitstop
+
+        // Spawn persistent corpse that other hostiles can spot if it enters their view range
+        this.corpses.push({
+          id: 'corpse_' + (++this._corpseSeq),
+          x: e.x,
+          y: e.y,
+          angle: shotAngle + (Math.random() - 0.5) * 0.65,
+          heavy: !!e.heavy,
+          armor: e.armor || 0,
+          accent: e.accent,
+          weaponId: e.weapon,
+          sectorId: e.sectorId,
+          discoveredBy: new Set(),
+        });
 
         if (this.mode === 'sweep' && this.sweepRun) {
           const isCleanBreach = e.wasStunned && e.stunTimer > 0;
@@ -2542,17 +2659,72 @@
       }
     }
 
+    _alertRoomTeammates(sectorId, tx, ty, minAwareness, timer, reason) {
+      if (!this.level || !sectorId) return;
+      for (const other of this.level.enemies) {
+        if (!other.alive || other.state === 'STUNNED') continue;
+        if (other.sectorId !== sectorId) continue;
+        other.awareness = Math.min(1.0, Math.max(other.awareness || 0, minAwareness));
+        other.minAwareness = Math.max(other.minAwareness || 0, 0.35);
+        if (other.state !== 'ENGAGE' && other.state !== 'TELEGRAPH') {
+          other.state = 'ALERT';
+          other.alertTarget = {
+            x: tx,
+            y: ty,
+            timer: Math.max((other.alertTarget && other.alertTarget.timer) || 0, timer),
+            reason: reason || 'room_alert',
+          };
+        }
+      }
+    }
+
+    _computePlayerLaserSegment(opaqueSegments, maxRange) {
+      const p = this.player;
+      const ws = this.weaponStats;
+      if (!p || !ws || !ws.laserColor) return null;
+      const origin = this._computePlayerMuzzleOrigin(opaqueSegments);
+      const range = maxRange != null ? maxRange : ws.coneRange;
+      const hit = SC.Lighting.castRay(origin.muzzleX, origin.muzzleY, p.angle, range, opaqueSegments);
+      const dx = Math.cos(p.angle);
+      const dy = Math.sin(p.angle);
+      let bestT = hit.dist;
+
+      for (const e of this.level.enemies) {
+        if (!e.alive) continue;
+        const t = rayCircleIntersect(origin.muzzleX, origin.muzzleY, dx, dy, e.x, e.y, e.heavy ? 16 : 13, bestT);
+        if (t !== null && t < bestT) bestT = t;
+      }
+
+      return {
+        x1: origin.muzzleX,
+        y1: origin.muzzleY,
+        x2: origin.muzzleX + dx * bestT,
+        y2: origin.muzzleY + dy * bestT,
+        color: ws.laserColor,
+      };
+    }
+
     /* ======================================================================
        ENEMY AI STATE MACHINE
        IDLE -> PATROL -> ALERT -> TELEGRAPH -> ENGAGE / STUNNED
        ====================================================================== */
     _updateEnemies(dt, opaqueSegments) {
       const p = this.player;
+      const ws = this.weaponStats;
       const aiDiff = this.save.settings.aiDifficulty;
       const baseTelegraph = aiDiff === 'trainee' ? 0.62 : aiDiff === 'tier1' ? 0.28 : 0.44;
       const reactionScale = this.level.difficulty ? this.level.difficulty.reactionScale : 1.0;
       const modReaction = this.level.modifier === 'HIGH-ALERT' ? 0.78 : 1.0;
-      const telegraphDuration = clamp(baseTelegraph * reactionScale * modReaction, 0.22, 0.72);
+      const baseTelegraphDuration = clamp(baseTelegraph * reactionScale * modReaction, 0.22, 0.72);
+
+      // Compute active player laser beam segment so enemies can spot it if swept into view
+      const sprinting =
+        (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
+        (this.keys.has('KeyW') || this.keys.has('KeyS') || this.keys.has('KeyA') || this.keys.has('KeyD') ||
+          this.keys.has('ArrowUp') || this.keys.has('ArrowDown') || this.keys.has('ArrowLeft') || this.keys.has('ArrowRight'));
+      const laserSeg = ws && ws.laserColor
+        ? this._computePlayerLaserSegment(opaqueSegments, ws.coneRange * (sprinting ? 0.72 : 1.0))
+        : null;
 
       // Crowd attack token pool (max 3 simultaneous firing hostiles so engagements stay fair)
       let activeShooters = 0;
@@ -2563,16 +2735,21 @@
           if (e.koTimer > 0) e.koTimer = Math.max(0, e.koTimer - dt);
           continue;
         }
+        if (e.awareness == null) e.awareness = 0;
 
         // STUNNED state (caught behind breached door)
         if (e.state === 'STUNNED') {
           e.stunTimer -= dt;
           if (e.stunTimer <= 0) {
             e.state = 'ALERT';
-            e.alertTarget = { x: p.x, y: p.y, timer: 3.0 };
+            e.awareness = Math.min(1.0, Math.max(e.awareness, 0.75));
+            e.alertTarget = { x: p.x, y: p.y, timer: 4.0, reason: 'stun_recovery' };
           }
           continue;
         }
+
+        const awareness = e.awareness || 0;
+        const telegraphDuration = clamp(baseTelegraphDuration * (1 - 0.42 * awareness), 0.14, 0.72);
 
         const dx = p.x - e.x;
         const dy = p.y - e.y;
@@ -2580,16 +2757,22 @@
         const angleToPlayer = Math.atan2(dy, dx);
         const angleDiff = Math.abs(SC.Lighting.normalizeAngle(angleToPlayer - e.angle));
 
-        // Detection range shrinks dramatically when player toggles flashlight OFF!
-        const detectRange = p.flashlightOn ? 380 : 125;
-        const fovHalf = p.flashlightOn ? 1.12 : 0.72;
+        // Detection range & FOV expand significantly when enemy awareness is elevated
+        const baseDetectRange = p.flashlightOn ? 380 : 125;
+        const baseFovHalf = p.flashlightOn ? 1.12 : 0.72;
+        const detectRange = baseDetectRange * (1 + 0.35 * awareness);
+        const fovHalf = Math.min(1.55, baseFovHalf * (1 + 0.28 * awareness));
+        const peripheralRange = 75 + 35 * awareness;
+
         const canSee =
           distToPlayer <= detectRange &&
-          (angleDiff <= fovHalf || distToPlayer < 75) &&
+          (angleDiff <= fovHalf || distToPlayer < peripheralRange) &&
           SC.Lighting.hasLineOfSight(e.x, e.y, p.x, p.y, opaqueSegments);
 
         if (canSee) {
-          e.angle = lerpAngle(e.angle, angleToPlayer, clamp(dt * 8.5, 0, 1));
+          e.awareness = Math.min(1.0, Math.max(e.awareness, 0.85) + dt * 0.4);
+          e.minAwareness = Math.max(e.minAwareness || 0, 0.45);
+          e.angle = lerpAngle(e.angle, angleToPlayer, clamp(dt * (8.5 + 3.0 * awareness), 0, 1));
           if (e.state !== 'TELEGRAPH' && e.state !== 'ENGAGE') {
             e.state = 'TELEGRAPH';
             e.telegraphTimer = telegraphDuration;
@@ -2597,8 +2780,41 @@
           }
         } else if (e.state === 'TELEGRAPH' || e.state === 'ENGAGE') {
           e.state = 'ALERT';
-          e.alertTarget = { x: p.x, y: p.y, timer: 4.0 };
+          e.alertTarget = { x: p.x, y: p.y, timer: 5.0, reason: 'lost_visual' };
           e.telegraphTimer = 0;
+        }
+
+        // Corpse discovery: if a fallen corpse enters enemy's view range & LOS -> HIGH ALERT
+        if (e.state !== 'ENGAGE' && e.state !== 'TELEGRAPH') {
+          const spottedCorpse = SC.Stealth.checkCorpseVisibility(e, this.corpses, opaqueSegments);
+          if (spottedCorpse) {
+            e.awareness = Math.min(1.0, Math.max(e.awareness, 0.85));
+            e.minAwareness = Math.max(e.minAwareness || 0, 0.5);
+            e.state = 'ALERT';
+            e.alertTarget = { x: spottedCorpse.x, y: spottedCorpse.y, timer: 7.5, reason: 'corpse' };
+            this._alertRoomTeammates(e.sectorId, spottedCorpse.x, spottedCorpse.y, 0.72, 6.5, 'corpse');
+            if (this._stealthToastCd <= 0) {
+              this._stealthToastCd = 3.2;
+              this._showToast('BODY SPOTTED — HOSTILES ALERTED', 'danger');
+            }
+          }
+        }
+
+        // Laser sight detection: if player's laser dot or beam enters enemy's view -> ALERT toward beam origin
+        if (laserSeg && e.state !== 'ENGAGE' && e.state !== 'TELEGRAPH') {
+          const laserHit = SC.Stealth.checkLaserVisibility(e, laserSeg, opaqueSegments);
+          if (laserHit) {
+            const wasUnaware = (e.awareness || 0) < 0.5 && e.state !== 'ALERT';
+            e.awareness = Math.min(1.0, Math.max(e.awareness, 0.72) + dt * 0.45);
+            e.minAwareness = Math.max(e.minAwareness || 0, 0.4);
+            e.state = 'ALERT';
+            e.alertTarget = { x: laserSeg.x1, y: laserSeg.y1, timer: 5.5, reason: 'laser' };
+            this._alertRoomTeammates(e.sectorId, laserSeg.x1, laserSeg.y1, 0.65, 5.0, 'laser');
+            if (wasUnaware && this._stealthToastCd <= 0) {
+              this._stealthToastCd = 3.2;
+              this._showToast('LASER SPOTTED — HOSTILE ALERTED', 'danger');
+            }
+          }
         }
 
         if (e.state === 'TELEGRAPH') {
@@ -2625,10 +2841,10 @@
           const ty = e.alertTarget.y;
           const distT = Math.hypot(tx - e.x, ty - e.y);
           const angT = Math.atan2(ty - e.y, tx - e.x);
-          e.angle = lerpAngle(e.angle, angT, clamp(dt * 5.2, 0, 1));
+          e.angle = lerpAngle(e.angle, angT, clamp(dt * (5.2 + 3.5 * awareness), 0, 1));
 
-          // Roamers actively advance toward noise; static guards pivot and creep slightly
-          const moveSpd = e.isRoamer ? 92 : 28;
+          // Roamers actively advance toward threat; static guards pivot & tighten stance
+          const moveSpd = e.isRoamer ? 92 + 18 * awareness : 28 + 12 * awareness;
           if (distT > 40) {
             e.x += Math.cos(angT) * moveSpd * dt;
             e.y += Math.sin(angT) * moveSpd * dt;
@@ -2641,6 +2857,10 @@
             e.state = e.isRoamer ? 'PATROL' : 'IDLE';
           }
         } else if (e.state === 'PATROL' && e.waypoints && e.waypoints.length >= 2) {
+          // Slow awareness decay down to elevated baseline while patrolling
+          if (e.awareness > (e.minAwareness || 0)) {
+            e.awareness = Math.max(e.minAwareness || 0, e.awareness - dt * 0.025);
+          }
           const wp = e.waypoints[e.wpIndex % e.waypoints.length];
           const wx = wp.x - e.x;
           const wy = wp.y - e.y;
@@ -2655,8 +2875,17 @@
             this._collideEntityWithWorld(e, 13);
           }
         } else if (e.state === 'IDLE') {
-          // Subtle watch angle breathing sweep
-          e.angle = lerpAngle(e.angle, e.baseAngle + Math.sin(this.elapsedTime * 0.9 + e.x * 0.02) * 0.14, clamp(dt * 2, 0, 1));
+          if (e.awareness > (e.minAwareness || 0)) {
+            e.awareness = Math.max(e.minAwareness || 0, e.awareness - dt * 0.025);
+          }
+          // Alerted idle guards scan faster and wider
+          const sweepSpd = 0.9 + awareness * 1.1;
+          const sweepAmp = 0.14 + awareness * 0.24;
+          e.angle = lerpAngle(
+            e.angle,
+            e.baseAngle + Math.sin(this.elapsedTime * sweepSpd + e.x * 0.02) * sweepAmp,
+            clamp(dt * (2 + awareness * 2.5), 0, 1)
+          );
         }
       }
     }
@@ -2670,6 +2899,9 @@
       const enemyOrigin = SC.Lighting.clampMuzzleOrigin(e.x, e.y, e.angle, 0, 0, 20, opaqueSegments);
       const mx = enemyOrigin.muzzleX;
       const my = enemyOrigin.muzzleY;
+
+      // Enemy gunfire also carries sound into nearby rooms
+      this._alertEnemiesByNoise(e.x, e.y, 480, true, opaqueSegments);
 
       // Enemy muzzle flash briefly illuminates their immediate surroundings!
       const fr = 95;
@@ -3004,7 +3236,7 @@
         if (p.footstepAcc >= footInterval) {
           p.footstepAcc = 0;
           SC.Audio.playFootstep(sprinting);
-          if (sprinting) this._alertEnemiesByNoise(p.x, p.y, 145);
+          if (sprinting) this._alertEnemiesByNoise(p.x, p.y, 145, false);
         }
       }
 
@@ -3167,8 +3399,14 @@
         this.camera.shakeY = 0;
       }
 
-      // Update dust motes, tracers, flashes, particles, toast
+      // Update dust motes, tracers, flashes, particles, noise rings, toast
       this.lighting.updateMotes(dt, this.level ? this.level.width : 1200, this.level ? this.level.height : 900);
+      if (this._stealthToastCd > 0) this._stealthToastCd = Math.max(0, this._stealthToastCd - dt);
+
+      for (let i = this.noiseRings.length - 1; i >= 0; i--) {
+        this.noiseRings[i].life -= dt;
+        if (this.noiseRings[i].life <= 0) this.noiseRings.splice(i, 1);
+      }
 
       for (let i = this.tracers.length - 1; i >= 0; i--) {
         this.tracers[i].life -= dt;
@@ -3367,8 +3605,11 @@
         wctx.fillRect(sec.x, sec.y, sec.w, sec.h);
       }
 
-      // 2.2 Persistent Floor Decals
+      // 2.2 Persistent Floor Decals & Fallen Corpses
       SC.Textures.drawDecals(wctx, this.decals);
+      for (const corpse of this.corpses) {
+        drawCorpse(wctx, corpse);
+      }
 
       // 2.3 Soft 6-10px AO Drop Shadows along wall bases
       drawWallAO(wctx, this.level.walls);
@@ -3437,6 +3678,7 @@
           hitFlash: e.hitFlash,
           stunSway: e.state === 'STUNNED' ? Math.sin(this.elapsedTime * 16) * 0.45 : 0,
           telegraph: e.state === 'TELEGRAPH' ? e.telegraphTimer : 0,
+          awareness: e.awareness || 0,
         });
         wctx.restore();
       }
@@ -3484,6 +3726,21 @@
       // Speedrun PB Ghost Replay (faint pale-cyan translucent flashlight cone; never lights hidden geometry)
       if (this.mode === 'speedrun' && this.ghostEnabled && this.srStarted) {
         this._drawSpeedrunGhost(ctx);
+      }
+
+      // Subtle expanding acoustic noise pulse rings (shows gunshot/breach hearing radius)
+      for (const nr of this.noiseRings) {
+        const progress = 1 - clamp(nr.life / nr.maxLife, 0, 1);
+        const curR = 14 + (nr.maxRadius - 14) * (1 - Math.pow(1 - progress, 2.2));
+        const alpha = (1 - progress) * (nr.isGunshot ? 0.24 : 0.14);
+        ctx.save();
+        ctx.strokeStyle = nr.isGunshot ? `rgba(235, 188, 108, ${alpha})` : `rgba(180, 194, 208, ${alpha})`;
+        ctx.lineWidth = nr.isGunshot ? 1.25 : 0.9;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.arc(nr.x, nr.y, curR, 0, TWO_PI);
+        ctx.stroke();
+        ctx.restore();
       }
 
       // Diegetic Green / IR Laser Beam & Dot (strictly clipped to walls/enemies, no room bounce)

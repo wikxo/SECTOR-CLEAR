@@ -350,5 +350,117 @@ test('Armory progression economy enforces steep multi-run weapon, attachment, an
   }
 });
 
+test('Noise system: hearing range scales by weapon noise level, attenuates through walls, and raises room-wide awareness', () => {
+  // Single structural wall at x = 200 (two faces 14px apart should count as 1 barrier)
+  const wallSegs = [
+    { x1: 193, y1: 0, x2: 193, y2: 500, kind: 'wall' },
+    { x1: 207, y1: 0, x2: 207, y2: 500, kind: 'wall' },
+  ];
+  assert.equal(SC.Stealth.countSegmentBarriers(100, 200, 300, 200, wallSegs), 1);
+  assert.equal(SC.Stealth.countSegmentBarriers(100, 200, 160, 200, wallSegs), 0);
+
+  const effOpen = SC.Stealth.computeEffectiveHearingRange(500, 0);
+  const effWall = SC.Stealth.computeEffectiveHearingRange(500, 1);
+  assert.equal(effOpen, 500);
+  assert.ok(effWall < effOpen && effWall >= 350, `Wall should attenuate hearing range (${effWall})`);
+
+  // Enemy A is 250px away behind 1 wall in ROOM_B; Enemy B is his room-mate in ROOM_B (430px away, outside direct earshot);
+  // Enemy C is far away in ROOM_C (650px away).
+  const makeEnemy = (id: string, x: number, y: number, sectorId: string) => ({
+    id,
+    x,
+    y,
+    alive: true,
+    state: 'GUARD',
+    sectorId,
+    awareness: 0,
+    minAwareness: 0,
+    alertTarget: null as any,
+  });
+
+  // Suppressed shot (noise = 110) must NOT alert enemy 250px away
+  const quietEnemies = [makeEnemy('a', 350, 200, 'ROOM_B'), makeEnemy('b', 530, 200, 'ROOM_B')];
+  const quietAlerted = SC.Stealth.propagateNoise(100, 200, 110, true, quietEnemies, wallSegs);
+  assert.equal(quietAlerted.length, 0);
+  assert.equal(quietEnemies[0].state, 'GUARD');
+  assert.equal(quietEnemies[0].awareness, 0);
+
+  // Loud rifle shot (noise = 520, attenuated through 1 wall to ~405px) alerts Enemy A directly
+  // and propagates room-wide alert & awareness boost to Enemy B in the same room, while leaving Enemy C unalerted
+  const loudEnemies = [
+    makeEnemy('a', 350, 200, 'ROOM_B'),
+    makeEnemy('b', 530, 200, 'ROOM_B'),
+    makeEnemy('c', 750, 200, 'ROOM_C'),
+  ];
+  const loudAlerted = SC.Stealth.propagateNoise(100, 200, 520, true, loudEnemies, wallSegs);
+  assert.equal(loudAlerted.length, 2);
+  assert.equal(loudEnemies[0].state, 'ALERT');
+  assert.ok(loudEnemies[0].awareness >= 0.55, 'Direct gunshot listener must have high awareness');
+  assert.ok(loudEnemies[0].minAwareness >= 0.35, 'Gunshot listener retains elevated minimum awareness');
+  assert.equal(loudEnemies[1].state, 'ALERT');
+  assert.equal(loudEnemies[1].alertTarget.reason, 'room_alert');
+  assert.ok(loudEnemies[1].awareness >= 0.65, 'Same-room teammate must receive elevated awareness');
+  assert.equal(loudEnemies[2].state, 'GUARD');
+  assert.equal(loudEnemies[2].awareness, 0);
+});
+
+test('Corpse discovery: enemy becomes alerted only when corpse enters view range, FOV, and line of sight', () => {
+  const wallSegs = [{ x1: 200, y1: 0, x2: 200, y2: 400, kind: 'wall' }];
+  const enemy = { id: 'e1', x: 100, y: 200, angle: 0, alive: true, state: 'PATROL', awareness: 0 };
+
+  const corpseBehindWall = { id: 'c1', x: 240, y: 200, discoveredBy: new Set<string>() };
+  const corpseBehindBack = { id: 'c2', x: 10, y: 200, discoveredBy: new Set<string>() };
+  const corpseInFront = { id: 'c3', x: 175, y: 210, discoveredBy: new Set<string>() };
+
+  // Behind wall or outside FOV behind back -> NOT seen
+  assert.equal(SC.Stealth.checkCorpseVisibility(enemy, [corpseBehindWall, corpseBehindBack], wallSegs), null);
+
+  // Inside view range, FOV, and LOS -> spotted!
+  const found = SC.Stealth.checkCorpseVisibility(enemy, [corpseBehindWall, corpseInFront], wallSegs);
+  assert.ok(found);
+  assert.equal(found.id, 'c3');
+
+  // Same enemy should not re-discover the same corpse infinitely
+  assert.equal(SC.Stealth.checkCorpseVisibility(enemy, [corpseInFront], wallSegs), null);
+});
+
+test('Enemy laser sight detection: enemies detect laser dot and beam inside FOV/LOS and ignore occluded lasers', () => {
+  const wallSegs = [{ x1: 300, y1: 0, x2: 300, y2: 400, kind: 'wall' }];
+
+  // Enemy at (220, 260) facing north-east (-PI/4) looking toward wall around (300, 180)
+  const enemyFacingWall = {
+    id: 'e1',
+    x: 220,
+    y: 260,
+    angle: -Math.PI / 4,
+    alive: true,
+    state: 'GUARD',
+    awareness: 0,
+  };
+
+  // Player shines laser from (120, 180) onto wall at (300, 180) -> enemy sees the laser dot on the wall!
+  const visibleLaser = { x1: 120, y1: 180, x2: 300, y2: 180 };
+  const hitDot = SC.Stealth.checkLaserVisibility(enemyFacingWall, visibleLaser, wallSegs);
+  assert.ok(hitDot, 'Enemy facing laser impact wall must detect laser');
+  assert.equal(hitDot.kind, 'dot');
+
+  // Enemy facing straight south (+PI/2) away from the laser must NOT detect it
+  const enemyFacingAway = { ...enemyFacingWall, angle: Math.PI / 2 };
+  assert.equal(SC.Stealth.checkLaserVisibility(enemyFacingAway, visibleLaser, wallSegs), null);
+
+  // Enemy behind the wall at x = 350 facing west (PI) must NOT see laser blocked by wall at x = 300
+  const enemyBehindWall = {
+    id: 'e2',
+    x: 350,
+    y: 180,
+    angle: Math.PI,
+    alive: true,
+    state: 'GUARD',
+    awareness: 0,
+  };
+  assert.equal(SC.Stealth.checkLaserVisibility(enemyBehindWall, visibleLaser, wallSegs), null);
+});
+
+
 
 
