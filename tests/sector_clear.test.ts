@@ -1,0 +1,208 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+// Load the exact classic browser scripts into a shared globalThis.SectorClear sandbox
+const rootDir = process.cwd();
+const sandbox: Record<string, any> = {
+  console,
+  Math,
+  Date,
+  Number,
+  String,
+  Array,
+  Object,
+  Map,
+  Set,
+  JSON,
+  isNaN,
+};
+sandbox.globalThis = sandbox;
+
+for (const file of ['armory.js', 'lighting.js', 'levels.js']) {
+  const code = fs.readFileSync(path.join(rootDir, file), 'utf8');
+  vm.runInNewContext(code, sandbox, { filename: file });
+}
+
+const SC = sandbox.SectorClear;
+
+test('Hardcore room bounce invariant: Q/E lean from outside doorway keeps insideRoom === null and bounce === 0', () => {
+  const sectors = [
+    { id: 'HALL', archetype: 'CORRIDOR', isClosedRoom: false, x: 0, y: 0, w: 300, h: 120 },
+    { id: 'OFFICE', archetype: 'OFFICE', isClosedRoom: true, x: 0, y: 120, w: 300, h: 200 },
+  ];
+
+  // Player body stands in hallway near doorway threshold (y = 114), leaning muzzle deep into office (y = 148)
+  const bodyX = 150;
+  const bodyY = 114;
+  const insideOutside = SC.Lighting.findBodyInsideClosedRoom(bodyX, bodyY, sectors, 10);
+  assert.equal(insideOutside, null);
+
+  // Even right on threshold (y = 125, less than 10px inset) must NOT trigger bounce
+  const onThreshold = SC.Lighting.findBodyInsideClosedRoom(150, 125, sectors, 10);
+  assert.equal(onThreshold, null);
+
+  let alpha = SC.Lighting.updateBounceAlpha(0, onThreshold, true, 0.14, 0.25);
+  assert.equal(alpha, 0);
+
+  // Stepping actual body center past the 10px inset (y = 132) activates bounce smoothly
+  const insideRoom = SC.Lighting.findBodyInsideClosedRoom(150, 132, sectors, 10);
+  assert.ok(insideRoom);
+  assert.equal(insideRoom.id, 'OFFICE');
+
+  alpha = SC.Lighting.updateBounceAlpha(0, insideRoom, true, 0.14, 0.25);
+  assert.ok(alpha > 0.13 && alpha <= 0.141);
+
+  // Cutting flashlight immediately decays bounce back toward 0
+  alpha = SC.Lighting.updateBounceAlpha(alpha, insideRoom, false, 0.14, 0.2);
+  assert.equal(alpha, 0);
+});
+
+test('Speedrun Killhouse matches exact spec counts, 48px doorway clearance, and clear spawn', () => {
+  const level = SC.Levels.buildSpeedrunLevel();
+  assert.equal(level.sectors.length, 6);
+  assert.equal(level.enemies.length, 10);
+  assert.equal(level.enemies.filter((e: any) => e.isRoamer).length, 0);
+  assert.equal(level.civilians.length, 3);
+
+  // Spawn must not overlap walls or solid props
+  assert.equal(
+    SC.Levels.isSpawnPointClear(level.spawn.x, level.spawn.y, 13, level.walls, level.props),
+    true
+  );
+
+  // Strict 48px doorway clearance for every solid prop
+  for (const prop of level.props) {
+    if (!prop.solid) continue;
+    for (const d of level.doorSpecs) {
+      const dist = SC.Levels.distPointToRect(d.cx, d.cy, prop);
+      assert.ok(
+        dist >= SC.Levels.DOOR_CLEARANCE - 0.01,
+        `Prop ${prop.type} violates 48px clearance (${dist.toFixed(1)}px) at door (${d.cx},${d.cy})`
+      );
+    }
+  }
+});
+
+test('Procedural Sweep Floors F1-F10 enforce 48px clearance, 100% reachability, safe lobby, empty room rule, and tier scaling', () => {
+  const expectedTiers: Record<number, string> = {
+    1: 'LOW',
+    2: 'LOW',
+    3: 'MODERATE',
+    4: 'MODERATE',
+    5: 'ELEVATED',
+    6: 'ELEVATED',
+    7: 'HIGH',
+    8: 'HIGH',
+    9: 'EXTREME',
+    10: 'EXTREME',
+  };
+
+  for (let floor = 1; floor <= 10; floor++) {
+    const level = SC.Levels.buildSweepFloor(floor, 4200 + floor * 37);
+    assert.equal(level.difficulty.tier, expectedTiers[floor]);
+
+    // Player spawn clear of walls/props
+    assert.equal(
+      SC.Levels.isSpawnPointClear(level.spawn.x, level.spawn.y, 13, level.walls, level.props),
+      true,
+      `Floor ${floor} spawn stuck in wall/prop`
+    );
+
+    // Lobby always has 0 hostiles
+    const lobby = level.sectors.find((s: any) => s.archetype === 'LOBBY');
+    assert.ok(lobby);
+    const lobbyHostiles = level.enemies.filter((e: any) => e.sectorId === lobby.id);
+    assert.equal(lobbyHostiles.length, 0, `Floor ${floor} Lobby must have 0 hostiles`);
+
+    // Empty Room Rule: at least 1 non-lobby closed room sector has 0 hostiles
+    const closedNonLobby = level.sectors.filter(
+      (s: any) => s.isClosedRoom && s.archetype !== 'STAIRWELL'
+    );
+    const hasEmptyRoom = closedNonLobby.some(
+      (s: any) => !level.enemies.some((e: any) => e.sectorId === s.id)
+    );
+    assert.equal(hasEmptyRoom, true, `Floor ${floor} must include at least 1 empty room sector`);
+
+    // 100% sector reachability BFS from Lobby across carved doors
+    const adj = new Map<string, string[]>();
+    for (const s of level.sectors) adj.set(s.id, []);
+    for (const d of level.doorSpecs) {
+      adj.get(d.sectorA)?.push(d.sectorB);
+      adj.get(d.sectorB)?.push(d.sectorA);
+    }
+    const visited = new Set<string>([lobby.id]);
+    const queue = [lobby.id];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      for (const nxt of adj.get(cur) || []) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    assert.equal(
+      visited.size,
+      level.sectors.length,
+      `Floor ${floor} (${level.layoutName}) has unreachable sectors (${visited.size}/${level.sectors.length})`
+    );
+
+    // Strict 48px doorway clearance across all solid props
+    for (const prop of level.props) {
+      if (!prop.solid) continue;
+      for (const d of level.doorSpecs) {
+        const dist = SC.Levels.distPointToRect(d.cx, d.cy, prop);
+        assert.ok(
+          dist >= SC.Levels.DOOR_CLEARANCE - 0.01,
+          `Floor ${floor} prop ${prop.type} violates 48px clearance (${dist.toFixed(1)}px)`
+        );
+      }
+    }
+  }
+});
+
+test('2D Raycast visibility cone clips accurately against opaque walls', () => {
+  const wallSegs = [{ x1: 200, y1: 0, x2: 200, y2: 400, kind: 'wall' }];
+  const poly = SC.Lighting.computeConePolygon(100, 200, 0, 0.45, 400, wallSegs);
+  assert.ok(poly.length >= 10);
+  // No ray pointing right should penetrate past x = 200.01
+  for (let i = 1; i < poly.length; i++) {
+    assert.ok(poly[i].x <= 200.05, `Ray penetrated wall at x=${poly[i].x}`);
+  }
+  assert.equal(SC.Lighting.hasLineOfSight(100, 200, 250, 200, wallSegs), false);
+  assert.equal(SC.Lighting.hasLineOfSight(100, 200, 180, 200, wallSegs), true);
+});
+
+test('Armory stat engine & save schema enforce attachment deltas, Lv 1-5 upgrades, and Standard Issue lock', () => {
+  const save = SC.Armory.createDefaultSave();
+  assert.equal(save.version, 1);
+  assert.deepEqual(Array.from(save.ownedWeapons), ['mp9s']);
+
+  const base = SC.Armory.computeWeaponStats('mp9s', save.weaponLoadouts.mp9s, save.weaponUpgrades.mp9s, save.settings);
+  const suppressed = SC.Armory.computeWeaponStats(
+    'mp9s',
+    { ...save.weaponLoadouts.mp9s, muzzle: 'suppressor', light: 'tight_beam' },
+    { receiver: 5, barrel: 5, action: 5, capacitor: 5 },
+    save.settings
+  );
+
+  assert.ok(suppressed.noise < base.noise * 0.5, 'Suppressor must drastically cut noise');
+  assert.ok(suppressed.coneHalfAngle < base.coneHalfAngle, 'Tight-Beam must narrow cone');
+  assert.ok(suppressed.coneRange > base.coneRange * 1.3, 'Tight-Beam + Capacitor must boost reach');
+  assert.ok(suppressed.damage > base.damage * 1.3, 'Lv 5 Receiver must boost damage');
+
+  // Standard Issue Speedrun ignores unlocked weapon & upgrades
+  const stdRun = SC.Armory.computeWeaponStats(
+    'mk18',
+    { light: 'high_lumen', muzzle: 'compensator', optic: 'green_laser', mag: 'ext_mag' },
+    { receiver: 5, barrel: 5, action: 5, capacitor: 5 },
+    { ...save.settings, standardSuppression: 'suppressed' },
+    { standardIssue: true }
+  );
+  assert.equal(stdRun.weaponId, 'mp9s');
+  assert.equal(stdRun.suppressed, true);
+  assert.equal(stdRun.magSize, 25);
+});

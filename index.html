@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SECTOR CLEAR</title>
+  <meta name="description" content="Gritty top-down tactical CQB shooter with 2D raycasted flashlight-only visibility, permanent Hardcore darkness, Speedrun and procedural multi-story Sweep modes, and a full Gunsmith Workbench." />
+  <meta property="og:title" content="SECTOR CLEAR" />
+  <meta property="og:description" content="Gritty top-down tactical CQB shooter with 2D raycasted flashlight-only visibility, permanent Hardcore darkness, Speedrun and procedural multi-story Sweep modes, and a full Gunsmith Workbench." />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body data-state="title">
+  <!-- Fullscreen Tactical Viewport -->
+  <canvas id="game-canvas" data-testid="game-canvas" aria-label="Sector Clear tactical arena"></canvas>
+
+  <!-- In-Game HUD -->
+  <div id="hud" class="hidden" aria-live="polite">
+    <div class="hud-top-left">
+      <div id="hud-sector-badge" class="hud-sector-badge">F1-S1 LOBBY</div>
+      <div id="hud-toast" class="hud-toast"></div>
+    </div>
+
+    <div class="hud-top-right">
+      <div class="hud-status-row">
+        <div id="hud-mode-readout" class="hud-readout tabular">F1 · LOW · 0/0</div>
+        <div class="hud-util-btns">
+          <button id="btn-hud-mute" class="hud-icon-btn" type="button" tabindex="-1" aria-label="Toggle Mute" title="Mute [M]">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path id="icon-mute-waves" d="M15.5 8.5a5 5 0 0 1 0 7M19 5a9.5 9.5 0 0 1 0 14"></path>
+            </svg>
+          </button>
+          <button id="btn-hud-pause" class="hud-icon-btn" type="button" tabindex="-1" aria-label="Pause Game" title="Pause [Esc]">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <line x1="8" y1="5" x2="8" y2="19"></line>
+              <line x1="16" y1="5" x2="16" y2="19"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div id="hud-sub-readout" class="hud-sub-readout tabular"></div>
+      <div id="hud-split-delta" class="hud-split-delta tabular"></div>
+    </div>
+
+    <div id="hud-bottom-right" class="hud-bottom-right">
+      <div id="hud-weapon-tag" class="hud-weapon-tag">MP9-S</div>
+      <div class="hud-ammo-line tabular">
+        <span id="hud-ammo-cur" class="hud-ammo-cur">25</span>
+        <span id="hud-ammo-res" class="hud-ammo-res">/ 125</span>
+      </div>
+      <div class="hud-bars-row">
+        <div class="hud-light-wrap">
+          <span id="hud-light-label" class="hud-mini-label">[G] LIGHT ON</span>
+          <div class="hud-cap-track">
+            <div id="hud-cap-fill" class="hud-cap-fill" style="width: 100%"></div>
+          </div>
+        </div>
+        <div class="hud-hp-wrap">
+          <span id="hud-hp-label" class="hud-mini-label tabular">HP 100</span>
+          <div class="hud-hp-track">
+            <div id="hud-hp-ghost" class="hud-hp-ghost" style="width: 100%"></div>
+            <div id="hud-hp-fill" class="hud-hp-fill" style="width: 100%"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="hud-landing-bar" class="hud-landing-bar hidden">
+      <span class="hud-mini-label" style="color: #e5e7eb">STAIRWELL LANDING</span>
+      <button id="btn-landing-wb" class="btn btn-compact" type="button" tabindex="-1">WORKBENCH [F]</button>
+      <button id="btn-landing-extract" class="btn btn-compact btn-amber" type="button" tabindex="-1">EXTRACT [X]</button>
+    </div>
+  </div>
+
+  <!-- Title / Main Menu Overlay -->
+  <section id="screen-title" class="overlay" aria-label="Main Menu">
+    <div class="title-shell">
+      <div class="title-lockup">
+        <div class="title-emblem-row">
+          <svg class="title-emblem" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <rect x="3" y="3" width="42" height="42" stroke="#46505a" stroke-width="1.5" />
+            <path d="M24 24 L42 10 L42 38 Z" fill="rgba(255, 242, 214, 0.16)" />
+            <line x1="24" y1="24" x2="42" y2="10" stroke="#c9a24b" stroke-width="1.2" />
+            <line x1="24" y1="24" x2="42" y2="38" stroke="#c9a24b" stroke-width="1.2" />
+            <circle cx="20" cy="24" r="5" fill="#8a9a6b" stroke="#e5e7eb" stroke-width="1.2" />
+            <line x1="10" y1="24" x2="14" y2="24" stroke="#8a9a6b" stroke-width="1.5" />
+            <line x1="20" y1="14" x2="20" y2="18" stroke="#8a9a6b" stroke-width="1.5" />
+            <line x1="20" y1="30" x2="20" y2="34" stroke="#8a9a6b" stroke-width="1.5" />
+          </svg>
+          <h1 class="title-wordmark">SECTOR CLEAR</h1>
+        </div>
+        <p class="title-sub">HARDCORE TACTICAL CQB · RAYCAST FLASHLIGHT ONLY</p>
+      </div>
+
+      <nav class="title-menu" aria-label="Game Modes">
+        <button id="btn-title-sweep" class="btn btn-primary" type="button" data-start="true">
+          <span>SWEEP MODE</span>
+          <span class="btn-hint">PROCEDURAL MULTI-STORY</span>
+        </button>
+        <button id="btn-title-speedrun" class="btn" type="button">
+          <span>SPEEDRUN MODE</span>
+          <span class="btn-hint">FIXED KILLHOUSE · GHOST</span>
+        </button>
+        <button id="btn-title-workbench" class="btn" type="button">
+          <span>WORKBENCH</span>
+          <span class="btn-hint">WEAPONS · OPTICS · UPGRADES</span>
+        </button>
+        <button id="btn-title-settings" class="btn" type="button">
+          <span>SETTINGS</span>
+          <span class="btn-hint">OPTICS · AI · AUDIO</span>
+        </button>
+      </nav>
+
+      <div id="title-career-line" class="title-stats tabular">
+        <span>CREDITS: 0 SC</span>
+        <span aria-hidden="true">·</span>
+        <span>BEST STORY: F0</span>
+        <span aria-hidden="true">·</span>
+        <span>EQUIPPED: MP9-S</span>
+      </div>
+    </div>
+
+    <div class="title-controls-footer">
+      WASD Move · Mouse Aim · LMB Fire · Shift Sprint · Q/E Lean · F Open / Hold F Breach · G or RMB Light · R Reload · Space Restart Speedrun · Esc Pause
+    </div>
+  </section>
+
+  <!-- Speedrun Sub-Menu Overlay -->
+  <section id="screen-speedrun" class="overlay overlay-scrim hidden" aria-label="Speedrun Mode">
+    <div class="panel speedrun-panel">
+      <div class="panel-header">
+        <h2 class="panel-title">SPEEDRUN KILLHOUSE</h2>
+        <span class="panel-meta">6 SECTORS · 10 HOSTILES · 3 CIVILIANS</span>
+      </div>
+
+      <div class="speedrun-top">
+        <div class="seg-group" role="group" aria-label="Speedrun Division">
+          <button id="btn-div-standard" class="seg-btn active" type="button">STANDARD ISSUE</button>
+          <button id="btn-div-open" class="seg-btn" type="button">OPEN DIVISION</button>
+        </div>
+        <button id="btn-ghost-toggle" class="btn btn-compact" type="button">PB GHOST: ON</button>
+      </div>
+
+      <div class="speedrun-summary tabular">
+        <div class="metric-cell">
+          <div class="metric-label">PERSONAL BEST</div>
+          <div id="sr-pb-time" class="metric-value">--.--s</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-label">DIVISION LOADOUT</div>
+          <div id="sr-loadout-name" class="metric-value" style="font-size: 14px">MP9-S STOCK</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-label">PENALTIES</div>
+          <div class="metric-value" style="font-size: 13px; color: #939ca6">+2s MISS · +5s CIV</div>
+        </div>
+      </div>
+
+      <table class="leaderboard-table tabular">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>FINAL TIME</th>
+            <th>RAW</th>
+            <th>PENALTY</th>
+            <th>ACCURACY</th>
+            <th>WEAPON</th>
+          </tr>
+        </thead>
+        <tbody id="sr-leaderboard-body"></tbody>
+      </table>
+
+      <div class="panel-actions">
+        <button id="btn-sr-back" class="btn btn-ghost" type="button">BACK</button>
+        <button id="btn-sr-start" class="btn btn-primary" type="button">START RUN</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Workbench / Gunsmith Overlay -->
+  <section id="screen-workbench" class="overlay overlay-scrim hidden" aria-label="Workbench Armory">
+    <div class="panel workbench-panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">TACTICAL WORKBENCH</h2>
+          <span class="panel-meta">MODULAR GUNSMITH &amp; LIVE BALLISTICS RANGE</span>
+        </div>
+        <div id="wb-credits-display" class="wb-credits tabular">0 SC</div>
+      </div>
+
+      <div class="wb-grid">
+        <!-- Left Rail: 5 Weapons -->
+        <div>
+          <div class="wb-section-label">PLATFORM</div>
+          <div id="wb-weapon-rail" class="wb-rail"></div>
+        </div>
+
+        <!-- Center: Active Weapon, Attachments, Lv 1-5 Upgrades -->
+        <div class="wb-center">
+          <div class="wb-weapon-head">
+            <div>
+              <div id="wb-selected-name" style="font-size: 16px; font-weight: 700; letter-spacing: 0.08em">MP9-S</div>
+              <div id="wb-selected-desc" class="wb-weapon-desc"></div>
+            </div>
+            <button id="btn-wb-primary-action" class="btn btn-primary btn-compact" type="button">EQUIPPED</button>
+          </div>
+
+          <div>
+            <div class="wb-section-label">ATTACHMENTS</div>
+            <div id="wb-attachment-slots" class="wb-slots"></div>
+          </div>
+
+          <div class="wb-upgrades">
+            <div class="wb-section-label">INCREMENTAL UPGRADES (LV 1 – 5)</div>
+            <div id="wb-upgrade-grid" class="wb-upgrade-grid"></div>
+          </div>
+        </div>
+
+        <!-- Right: Live Pitch-Black Preview Canvas + 6 Core Stat Bars -->
+        <div class="wb-right">
+          <div class="wb-preview-wrap">
+            <div class="wb-preview-head">
+              <span>LIVE RANGE PREVIEW</span>
+              <span>AIM + CLICK TO FIRE</span>
+            </div>
+            <canvas id="wb-preview-canvas" width="320" height="220" data-testid="wb-preview-canvas"></canvas>
+          </div>
+
+          <div class="wb-stats-box">
+            <div class="wb-section-label" style="margin-bottom: 2px">BALLISTIC PROFILE</div>
+            <div id="wb-stat-bars"></div>
+            <div id="wb-item-note" class="wb-item-note">Hover or select any attachment or upgrade to inspect ballistic deltas.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-actions" style="margin-top: 16px">
+        <button id="btn-wb-close" class="btn btn-primary" type="button">DONE</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Settings Overlay (Hardcore Darkness Always Locked — No Shadow Persistence Toggle) -->
+  <section id="screen-settings" class="overlay overlay-scrim hidden" aria-label="Settings">
+    <div class="panel settings-panel">
+      <div class="panel-header">
+        <h2 class="panel-title">SYSTEM SETTINGS</h2>
+        <span class="panel-meta">HARDCORE DARKNESS ACTIVE</span>
+      </div>
+
+      <div class="settings-list">
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-name">FLASHLIGHT BEAM WIDTH</span>
+            <span class="setting-hint">Baseline lamp aperture calibration</span>
+          </div>
+          <div class="seg-group" data-setting="beamWidth">
+            <button class="seg-btn" type="button" data-val="narrow">NARROW</button>
+            <button class="seg-btn" type="button" data-val="standard">STANDARD</button>
+            <button class="seg-btn" type="button" data-val="wide">WIDE</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-name">ROOM BOUNCE INTENSITY</span>
+            <span class="setting-hint">Interior closed-room bounce ceiling (never triggers on Q/E peek)</span>
+          </div>
+          <div class="seg-group" data-setting="bounceIntensity">
+            <button class="seg-btn" type="button" data-val="subtle">SUBTLE 8%</button>
+            <button class="seg-btn" type="button" data-val="standard">STANDARD 14%</button>
+            <button class="seg-btn" type="button" data-val="bright">BRIGHT 22%</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-name">SUPPRESSION (STANDARD SPEEDRUN)</span>
+            <span class="setting-hint">Sweep &amp; Open Division follow Workbench muzzle attachment</span>
+          </div>
+          <div class="seg-group" data-setting="standardSuppression">
+            <button class="seg-btn" type="button" data-val="suppressed">SUPPRESSED</button>
+            <button class="seg-btn" type="button" data-val="unsuppressed">UNSUPPRESSED</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-name">AI REACTION SPEED</span>
+            <span class="setting-hint">Controls hostile telegraph windup and burst cadence</span>
+          </div>
+          <div class="seg-group" data-setting="aiDifficulty">
+            <button class="seg-btn" type="button" data-val="trainee">TRAINEE</button>
+            <button class="seg-btn" type="button" data-val="operator">OPERATOR</button>
+            <button class="seg-btn" type="button" data-val="tier1">TIER 1</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-name">HUD MODE</span>
+            <span class="setting-hint">Minimal corner readouts or cursor-mounted diegetic arc</span>
+          </div>
+          <div class="seg-group" data-setting="hudMode">
+            <button class="seg-btn" type="button" data-val="minimal">MINIMAL</button>
+            <button class="seg-btn" type="button" data-val="diegetic">DIEGETIC</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-name">LEAN MODE (Q / E)</span>
+            <span class="setting-hint">Hold key to pie corners or tap to toggle lean</span>
+          </div>
+          <div class="seg-group" data-setting="leanMode">
+            <button class="seg-btn" type="button" data-val="hold">HOLD</button>
+            <button class="seg-btn" type="button" data-val="toggle">TOGGLE</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-name">CROSSHAIR STYLE</span>
+            <span class="setting-hint">Reticle visibility over flashlight beam</span>
+          </div>
+          <div class="seg-group" data-setting="crosshair">
+            <button class="seg-btn" type="button" data-val="dot">DOT</button>
+            <button class="seg-btn" type="button" data-val="cross">TIGHT CROSS</button>
+            <button class="seg-btn" type="button" data-val="none">NONE</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <label class="setting-name" for="slider-volume">MASTER VOLUME</label>
+            <span class="setting-hint">Procedural Web Audio synthesizer output</span>
+          </div>
+          <div class="slider-wrap">
+            <input id="slider-volume" type="range" min="0" max="100" step="1" value="70" />
+            <span id="val-volume" class="slider-val tabular">70%</span>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <label class="setting-name" for="slider-shake">SCREEN SHAKE</label>
+            <span class="setting-hint">Recoil impulse and door breach kick</span>
+          </div>
+          <div class="slider-wrap">
+            <input id="slider-shake" type="range" min="0" max="100" step="1" value="60" />
+            <span id="val-shake" class="slider-val tabular">60%</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-actions">
+        <button id="btn-settings-close" class="btn btn-primary" type="button">SAVE &amp; CLOSE</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Pause Modal -->
+  <section id="screen-pause" class="overlay overlay-scrim hidden" aria-label="Paused">
+    <div class="panel pause-panel">
+      <div class="panel-header">
+        <h2 class="panel-title">OPERATION PAUSED</h2>
+      </div>
+      <div class="pause-stack">
+        <button id="btn-pause-resume" class="btn btn-primary" type="button">RESUME</button>
+        <button id="btn-pause-settings" class="btn" type="button">SETTINGS</button>
+        <button id="btn-pause-restart" class="btn" type="button">RESTART OPERATION</button>
+        <button id="btn-pause-menu" class="btn btn-ghost" type="button">MAIN MENU</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- End / Extraction / Debrief Modal -->
+  <section id="screen-debrief" class="overlay overlay-scrim hidden" aria-label="Operation Debrief">
+    <div class="panel debrief-panel">
+      <div class="panel-header">
+        <div>
+          <h2 id="debrief-title" class="panel-title">SECTOR CLEAR</h2>
+          <span id="debrief-subtitle" class="panel-meta">OPERATION COMPLETE</span>
+        </div>
+        <div id="debrief-badge" class="wb-credits tabular"></div>
+      </div>
+
+      <div id="debrief-metrics" class="debrief-grid tabular"></div>
+      <div id="debrief-splits" class="debrief-splits tabular hidden"></div>
+
+      <div class="panel-actions">
+        <button id="btn-debrief-menu" class="btn btn-ghost" type="button">MAIN MENU</button>
+        <button id="btn-debrief-wb" class="btn" type="button">WORKBENCH</button>
+        <button id="btn-debrief-retry" class="btn btn-primary" type="button" data-start="true">RETRY</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Stairwell Ascent Transition Card -->
+  <section id="screen-transition" aria-label="Floor Transition">
+    <div class="transition-card">
+      <div id="trans-floor-line" class="trans-floor-line tabular">FLOOR 01 → FLOOR 02</div>
+      <div id="trans-layout-line" class="trans-layout-line">CENTRAL CORRIDOR</div>
+      <div class="trans-threat-row">
+        <span>THREAT:</span>
+        <div id="trans-pips" class="trans-pips"></div>
+        <span id="trans-tier-label">[LOW]</span>
+      </div>
+      <div id="trans-preview-line" class="trans-preview-line tabular">5 SECTORS · 1.15x SC</div>
+      <div id="trans-skip-hint" class="trans-skip-hint hidden">PRESS SPACE OR CLICK TO CONTINUE</div>
+    </div>
+  </section>
+
+  <!-- Ordered classic scripts attached onto window.SectorClear (Zero-bundler / file:// / GitHub Pages safe) -->
+  <script src="./textures.js"></script>
+  <script src="./audio.js"></script>
+  <script src="./armory.js"></script>
+  <script src="./lighting.js"></script>
+  <script src="./levels.js"></script>
+  <script src="./game.js"></script>
+</body>
+</html>

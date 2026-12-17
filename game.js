@@ -1,0 +1,3750 @@
+/* ==========================================================================
+   SECTOR CLEAR — game.js
+   Core state machine, physics, sliding collision, operator lean/reload/breach,
+   enemy AI state machine, Speedrun + Ghost Replay, Sweep + Stairwell Ascent,
+   live Title backdrop, live Workbench range canvas, 6-pass render pipeline
+   ========================================================================== */
+(function (root) {
+  'use strict';
+
+  const SC = (root.SectorClear = root.SectorClear || {});
+  const TWO_PI = Math.PI * 2;
+
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function damp(a, b, lambda, dt) {
+    return lerp(a, b, 1 - Math.exp(-lambda * dt));
+  }
+
+  function lerpAngle(a, b, t) {
+    let diff = SC.Lighting.normalizeAngle(b - a);
+    return a + diff * t;
+  }
+
+  function formatTime(sec) {
+    const s = Math.max(0, Number(sec) || 0);
+    return s.toFixed(2) + 's';
+  }
+
+  function pad2(n) {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  /**
+   * Solid Circle-vs-AABB sliding collision resolution.
+   */
+  function resolveCircleRect(ent, radius, rect) {
+    const cx = clamp(ent.x, rect.x, rect.x + rect.w);
+    const cy = clamp(ent.y, rect.y, rect.y + rect.h);
+    const dx = ent.x - cx;
+    const dy = ent.y - cy;
+    const distSq = dx * dx + dy * dy;
+    if (distSq >= radius * radius) return false;
+
+    const dist = Math.sqrt(distSq);
+    if (dist > 1e-4) {
+      const push = radius - dist;
+      ent.x += (dx / dist) * push;
+      ent.y += (dy / dist) * push;
+    } else {
+      // Deep overlap fallback: push out along nearest edge
+      const left = Math.abs(ent.x - rect.x);
+      const right = Math.abs(rect.x + rect.w - ent.x);
+      const top = Math.abs(ent.y - rect.y);
+      const bot = Math.abs(rect.y + rect.h - ent.y);
+      const m = Math.min(left, right, top, bot);
+      if (m === left) ent.x = rect.x - radius;
+      else if (m === right) ent.x = rect.x + rect.w + radius;
+      else if (m === top) ent.y = rect.y - radius;
+      else ent.y = rect.y + rect.h + radius;
+    }
+    return true;
+  }
+
+  /**
+   * Solid Circle-vs-Segment collision (used for closed / swinging hinged doors).
+   */
+  function resolveCircleSegment(ent, radius, x1, y1, x2, y2) {
+    const vx = x2 - x1;
+    const vy = y2 - y1;
+    const lenSq = vx * vx + vy * vy;
+    if (lenSq < 1e-4) return false;
+    const t = clamp(((ent.x - x1) * vx + (ent.y - y1) * vy) / lenSq, 0, 1);
+    const px = x1 + vx * t;
+    const py = y1 + vy * t;
+    const dx = ent.x - px;
+    const dy = ent.y - py;
+    const distSq = dx * dx + dy * dy;
+    const minD = radius + 4;
+    if (distSq >= minD * minD) return false;
+    const dist = Math.sqrt(distSq);
+    if (dist > 1e-4) {
+      const push = minD - dist;
+      ent.x += (dx / dist) * push;
+      ent.y += (dy / dist) * push;
+    }
+    return true;
+  }
+
+  /**
+   * Ray vs Circle intersection (for snappy hitscan ballistics & laser dots).
+   */
+  function rayCircleIntersect(ox, oy, dx, dy, cx, cy, radius, maxDist) {
+    const fx = ox - cx;
+    const fy = oy - cy;
+    const b = 2 * (fx * dx + fy * dy);
+    const c = fx * fx + fy * fy - radius * radius;
+    let disc = b * b - 4 * c;
+    if (disc < 0) return null;
+    disc = Math.sqrt(disc);
+    const t1 = (-b - disc) * 0.5;
+    if (t1 >= 0 && t1 <= maxDist) return t1;
+    const t2 = (-b + disc) * 0.5;
+    if (t2 >= 0 && t2 <= maxDist) return t2;
+    return null;
+  }
+
+  /**
+   * Draws procedural top-down tactical operator OR hostile OR civilian sprite.
+   */
+  function drawTacticalOperator(ctx, opts) {
+    const {
+      x,
+      y,
+      angle,
+      leanOffsetX,
+      leanOffsetY,
+      stridePhase,
+      recoilOffset,
+      weaponId,
+      loadout,
+      isPlayer,
+      torsoColor,
+      helmetColor,
+      accentColor,
+      heavy,
+      hitFlash,
+      stunSway,
+      telegraph,
+    } = opts;
+
+    const scale = heavy ? 1.18 : 1.0;
+
+    // 1. Contact Shadow & 2. Planted Boots (Stay anchored at actual body x, y during Q/E lean!)
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.scale(scale, scale);
+
+    // Contact shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+    ctx.beginPath();
+    ctx.ellipse(-1, 1, 13, 14, 0, 0, TWO_PI);
+    ctx.fill();
+
+    // Alternating boots driven by stride distance
+    const stride = Math.sin(stridePhase || 0) * 4.5;
+    ctx.fillStyle = '#14171b';
+    ctx.fillRect(stride - 2, -8.5, 7.5, 4.2);
+    ctx.fillRect(-stride - 2, 4.3, 7.5, 4.2);
+    ctx.restore();
+
+    // 3–6. Upper Body, Plate Carrier, Forearms, Dynamic Weapon & Helmet (Shifts laterally on Q/E lean!)
+    ctx.save();
+    ctx.translate(x + (leanOffsetX || 0), y + (leanOffsetY || 0));
+    ctx.rotate(angle + (stunSway || 0));
+    ctx.scale(scale, scale);
+
+    // Torso / Plate Carrier (~28-30px shoulder span)
+    ctx.fillStyle = hitFlash > 0 ? '#e5e7eb' : torsoColor || '#3f4a3c';
+    ctx.beginPath();
+    ctx.roundRect(-8, -13.5, 16, 27, 6);
+    ctx.fill();
+    ctx.strokeStyle = '#181c20';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Shoulder pads
+    ctx.fillStyle = '#252a30';
+    ctx.fillRect(-6, -13.5, 10, 4.2);
+    ctx.fillRect(-6, 9.3, 10, 4.2);
+
+    // Subtle chest plate webbing + magazine pouches
+    ctx.fillStyle = 'rgba(20, 23, 26, 0.45)';
+    ctx.fillRect(1, -8, 5, 16);
+    ctx.fillStyle = accentColor || '#2f372d';
+    ctx.fillRect(2, -7, 3.5, 4);
+    ctx.fillRect(2, -2, 3.5, 4);
+    ctx.fillRect(2, 3, 3.5, 4);
+
+    // Tiny radio antenna nub on left rear shoulder (player)
+    if (isPlayer) {
+      ctx.strokeStyle = '#1a1e22';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-6, -10);
+      ctx.lineTo(-12, -13);
+      ctx.stroke();
+    }
+
+    // Articulated Forearms gripping the actual weapon silhouette
+    const kick = recoilOffset || 0;
+    const wId = weaponId || 'mp9s';
+    const ld = loadout || { light: 'stock_bulb', muzzle: 'flash_hider', optic: 'iron_sights', mag: 'std_mag' };
+
+    ctx.strokeStyle = '#2c3238';
+    ctx.lineWidth = 4.2;
+    ctx.lineCap = 'round';
+    if (wId === 'usp45') {
+      // Two-handed extended pistol grip
+      ctx.beginPath();
+      ctx.moveTo(4, -9);
+      ctx.lineTo(13 - kick, -1.5);
+      ctx.moveTo(4, 9);
+      ctx.lineTo(13 - kick, 1.5);
+      ctx.stroke();
+    } else {
+      // Carbine / SMG / Shotgun support & trigger arms
+      ctx.beginPath();
+      ctx.moveTo(3, -10);
+      ctx.lineTo(15 - kick, -2.2);
+      ctx.moveTo(3, 9.5);
+      ctx.lineTo(10 - kick, 2.5);
+      ctx.stroke();
+    }
+
+    // Gloved hands
+    ctx.fillStyle = '#1c1f24';
+    ctx.beginPath();
+    ctx.arc(wId === 'usp45' ? 13 - kick : 15 - kick, wId === 'usp45' ? 0 : -1.8, 2.5, 0, TWO_PI);
+    ctx.arc(wId === 'usp45' ? 11 - kick : 9.5 - kick, 2.2, 2.3, 0, TWO_PI);
+    ctx.fill();
+
+    // Dynamic Weapon Silhouette + Visual Attachments
+    ctx.save();
+    ctx.translate(-kick, 0);
+
+    if (wId === 'mp9s') {
+      // Compact SMG body + short barrel/foregrip
+      ctx.fillStyle = '#1b1f24';
+      ctx.fillRect(6, -2.4, 13, 4.8);
+      ctx.fillStyle = '#2e343b';
+      ctx.fillRect(8, -1.6, 8, 3.2);
+      ctx.fillStyle = '#121519';
+      ctx.fillRect(19, -1.2, 4, 2.4);
+    } else if (wId === 'usp45') {
+      // Compact pistol slide
+      ctx.fillStyle = '#23282f';
+      ctx.fillRect(10, -1.8, 10, 3.6);
+      ctx.fillStyle = '#39404a';
+      ctx.fillRect(12, -1.1, 6, 2.2);
+    } else if (wId === 'm1014') {
+      // Chunky shotgun receiver + wider barrel/tube
+      ctx.fillStyle = '#191d22';
+      ctx.fillRect(2, -2.8, 16, 5.6);
+      ctx.fillStyle = '#333a42';
+      ctx.fillRect(18, -2.1, 9, 4.2);
+      ctx.fillStyle = '#23272c';
+      ctx.fillRect(-3, -2.0, 5, 4.0);
+    } else if (wId === 'mk18') {
+      // Sleek SBR with thicker quad rail profile
+      ctx.fillStyle = '#1c2026';
+      ctx.fillRect(1, -2.4, 14, 4.8);
+      ctx.fillStyle = '#3a342c'; // subtle flat-dark-earth rail accent
+      ctx.fillRect(14, -2.2, 10, 4.4);
+      ctx.fillStyle = '#15181d';
+      ctx.fillRect(24, -1.1, 3.5, 2.2);
+    } else {
+      // M4A1 CQB standard carbine
+      ctx.fillStyle = '#181c21';
+      ctx.fillRect(1, -2.2, 14, 4.4);
+      ctx.fillStyle = '#2e343c';
+      ctx.fillRect(14, -1.9, 10, 3.8);
+      ctx.fillStyle = '#14171c';
+      ctx.fillRect(24, -1.0, 4, 2.0);
+    }
+
+    // Visual Muzzle Attachment
+    const barrelTip = wId === 'usp45' ? 20 : wId === 'mp9s' ? 23 : 27;
+    if (ld.muzzle === 'suppressor') {
+      ctx.fillStyle = '#14171a';
+      ctx.fillRect(barrelTip, -2.0, 8.5, 4.0);
+      ctx.strokeStyle = '#343b44';
+      ctx.lineWidth = 0.7;
+      ctx.strokeRect(barrelTip, -2.0, 8.5, 4.0);
+    } else if (ld.muzzle === 'compensator') {
+      ctx.fillStyle = '#434b54';
+      ctx.fillRect(barrelTip, -1.9, 4.2, 3.8);
+      ctx.fillStyle = '#111418';
+      ctx.fillRect(barrelTip + 1.2, -1.9, 1.2, 3.8);
+    }
+
+    // Visual Light Module bezel
+    const lampW = ld.light === 'flood_lens' ? 3.2 : ld.light === 'tight_beam' ? 4.8 : 3.6;
+    ctx.fillStyle = '#4a525c';
+    ctx.fillRect(barrelTip - 5, 1.8, lampW, 2.2);
+    ctx.fillStyle = '#fff2d6';
+    ctx.fillRect(barrelTip - 5 + lampW - 0.8, 2.1, 1.0, 1.6);
+
+    // Visual Optic housing
+    if (ld.optic === 'red_dot') {
+      ctx.fillStyle = '#252b32';
+      ctx.fillRect(9, -2.2, 4.5, 4.4);
+      ctx.fillStyle = '#b84444';
+      ctx.fillRect(10.5, -0.7, 1.5, 1.4);
+    } else if (ld.optic === 'green_laser' || ld.optic === 'ir_laser') {
+      ctx.fillStyle = '#2d333a';
+      ctx.fillRect(barrelTip - 6, -3.7, 4.2, 1.9);
+      ctx.fillStyle = ld.optic === 'green_laser' ? '#3aff7a' : '#ff3b30';
+      ctx.fillRect(barrelTip - 2.2, -3.2, 1.0, 1.0);
+    }
+
+    ctx.restore();
+
+    // 5. High-Cut Helmet & Comms / Bandana
+    ctx.fillStyle = hitFlash > 0 ? '#ffffff' : helmetColor || '#262b31';
+    ctx.beginPath();
+    ctx.arc(0, 0, 7.6, 0, TWO_PI);
+    ctx.fill();
+    ctx.strokeStyle = '#121519';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    // Side ear-pro cup nubs
+    ctx.fillStyle = '#181c21';
+    ctx.fillRect(-2.5, -9.2, 5, 2.2);
+    ctx.fillRect(-2.5, 7.0, 5, 2.2);
+
+    // Front NVG mount bracket (player) or bandana stripe (hostile)
+    if (isPlayer) {
+      ctx.fillStyle = '#3c434c';
+      ctx.fillRect(5.2, -2.4, 3.0, 4.8);
+    } else if (accentColor && accentColor !== '#232629') {
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 6.2, -1.2, 1.2);
+      ctx.stroke();
+    }
+
+    // Subtle dull crescent highlight on top-front so facing direction reads immediately
+    ctx.strokeStyle = 'rgba(225, 232, 240, 0.28)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 5.2, -0.85, 0.85);
+    ctx.stroke();
+
+    // Hostile telegraph shoulder glint
+    if (telegraph > 0) {
+      ctx.fillStyle = `rgba(255, 86, 64, ${0.45 + Math.sin(telegraph * 28) * 0.35})`;
+      ctx.beginPath();
+      ctx.arc(barrelTip + 2, 0, 3.2, 0, TWO_PI);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws a No-Shoot Civilian with clearly visible raised empty hands so
+   * instant target ID works in a split-second beam sweep.
+   */
+  function drawCivilian(ctx, civ, time) {
+    ctx.save();
+    ctx.translate(civ.x, civ.y);
+    ctx.rotate(civ.angle + Math.sin(time * 2.4 + civ.cowerPhase) * 0.08);
+
+    // Contact shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    ctx.beginPath();
+    ctx.ellipse(0, 1, 11, 12, 0, 0, TWO_PI);
+    ctx.fill();
+
+    // Desaturated denim / beige / soft grey civilian jacket
+    ctx.fillStyle = civ.hit ? '#7a3030' : civ.shirt;
+    ctx.beginPath();
+    ctx.roundRect(-6.5, -11.5, 13, 23, 5);
+    ctx.fill();
+    ctx.strokeStyle = '#1e2227';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Clearly visible raised empty arms & open pale hands out in front/sides
+    const sway = Math.sin(time * 4.2 + civ.cowerPhase) * 1.1;
+    ctx.strokeStyle = civ.shirt;
+    ctx.lineWidth = 3.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(2, -9.5);
+    ctx.lineTo(11, -11 + sway);
+    ctx.moveTo(2, 9.5);
+    ctx.lineTo(11, 11 - sway);
+    ctx.stroke();
+
+    // Open empty hands (unmistakable pale skin tone, no rifle silhouette)
+    ctx.fillStyle = '#d4b59c';
+    ctx.beginPath();
+    ctx.arc(12.5, -11.5 + sway, 3.1, 0, TWO_PI);
+    ctx.arc(12.5, 11.5 - sway, 3.1, 0, TWO_PI);
+    ctx.fill();
+
+    // Head (hair/skin, no tactical helmet)
+    ctx.fillStyle = '#38302a';
+    ctx.beginPath();
+    ctx.arc(0, 0, 6.2, 0, TWO_PI);
+    ctx.fill();
+    ctx.fillStyle = '#c8a88e';
+    ctx.beginPath();
+    ctx.arc(2.5, 0, 3.8, -1.1, 1.1);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws realistic storytelling room props.
+   */
+  function drawProps(ctx, level, time) {
+    if (!level || !level.props) return;
+
+    // AO shadows under solid props first
+    for (let i = 0; i < level.props.length; i++) {
+      const p = level.props[i];
+      if (!p.solid) continue;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+      ctx.fillRect(p.x + 4, p.y + 4, p.w + 2, p.h + 2);
+    }
+
+    for (let i = 0; i < level.props.length; i++) {
+      const p = level.props[i];
+      if (p.type === 'desk') {
+        ctx.fillStyle = '#3b2f26';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.strokeStyle = '#231b15';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1);
+        ctx.fillStyle = 'rgba(130, 102, 76, 0.18)';
+        ctx.fillRect(p.x + 2, p.y + 2, p.w - 4, 3);
+        if (p.hasMonitor) {
+          ctx.fillStyle = '#1b1f24';
+          ctx.fillRect(p.x + p.w * 0.5 - 10, p.y + 5, 20, 6);
+          ctx.fillStyle = '#3e4d59';
+          ctx.fillRect(p.x + p.w * 0.5 - 8, p.y + 6, 16, 2.5);
+          // Tiny keyboard
+          ctx.fillStyle = '#272c33';
+          ctx.fillRect(p.x + p.w * 0.5 - 8, p.y + 15, 16, 4.5);
+        }
+      } else if (p.type === 'chair') {
+        ctx.fillStyle = '#22262c';
+        ctx.beginPath();
+        ctx.arc(p.x + p.w * 0.5, p.y + p.h * 0.5, 7, 0, TWO_PI);
+        ctx.fill();
+        ctx.strokeStyle = '#3a4049';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(p.x + p.w * 0.5, p.y + p.h * 0.5, 7, 0.3, Math.PI - 0.3);
+        ctx.stroke();
+      } else if (p.type === 'cabinet') {
+        ctx.fillStyle = '#555c63';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.strokeStyle = '#22262b';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1);
+        ctx.fillStyle = '#6c757e';
+        ctx.fillRect(p.x + 3, p.y + 3, p.w - 6, p.h - 6);
+        ctx.fillStyle = '#262b30';
+        ctx.fillRect(p.x + p.w * 0.5 - 3, p.y + p.h - 5, 6, 2);
+      } else if (p.type === 'paper') {
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.angle || 0);
+        ctx.fillStyle = '#b9bcc0';
+        ctx.fillRect(-4, -5, 8, 10);
+        ctx.fillStyle = '#7f868d';
+        ctx.fillRect(-2.5, -2.5, 5, 1);
+        ctx.fillRect(-2.5, 0.5, 4, 1);
+        ctx.restore();
+      } else if (p.type === 'shelf') {
+        ctx.fillStyle = '#4b5259';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.strokeStyle = '#1e2226';
+        ctx.lineWidth = 1.3;
+        ctx.strokeRect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1);
+        // Boxes stacked on shelving rack
+        ctx.fillStyle = '#665643';
+        ctx.fillRect(p.x + 4, p.y + 3, Math.max(8, p.w * 0.32), Math.max(8, p.h - 6));
+        ctx.fillStyle = '#534739';
+        ctx.fillRect(p.x + p.w * 0.48, p.y + 4, Math.max(8, p.w * 0.38), Math.max(8, p.h - 8));
+      } else if (p.type === 'crate') {
+        ctx.fillStyle = '#62523f';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.strokeStyle = '#2d251b';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1);
+        ctx.strokeStyle = 'rgba(30, 24, 18, 0.45)';
+        ctx.beginPath();
+        ctx.moveTo(p.x + 2, p.y + 2);
+        ctx.lineTo(p.x + p.w - 2, p.y + p.h - 2);
+        ctx.stroke();
+      } else if (p.type === 'table') {
+        ctx.fillStyle = '#47392e';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.strokeStyle = '#221b16';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1);
+      } else if (p.type === 'counter') {
+        ctx.fillStyle = '#585d60';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.fillStyle = '#363b40';
+        ctx.fillRect(p.x + 8, p.y + 4, 18, p.h - 8);
+        ctx.strokeStyle = '#1f2327';
+        ctx.strokeRect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1);
+      } else if (p.type === 'couch') {
+        ctx.fillStyle = '#3c4149';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.fillStyle = '#2d3138';
+        ctx.fillRect(p.x, p.y + p.h - 6, p.w, 6);
+        ctx.strokeStyle = '#1b1e23';
+        ctx.strokeRect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1);
+      } else if (p.type === 'planter') {
+        ctx.fillStyle = '#4a433d';
+        ctx.beginPath();
+        ctx.arc(p.x + p.w * 0.5, p.y + p.h * 0.5, 9.5, 0, TWO_PI);
+        ctx.fill();
+        ctx.fillStyle = '#364633';
+        ctx.beginPath();
+        ctx.arc(p.x + p.w * 0.5, p.y + p.h * 0.5, 6.5, 0, TWO_PI);
+        ctx.fill();
+      } else if (p.type === 'mat') {
+        ctx.fillStyle = '#272a2f';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.strokeStyle = '#3a3f46';
+        ctx.strokeRect(p.x + 2, p.y + 2, p.w - 4, p.h - 4);
+      } else if (p.type === 'panel') {
+        ctx.fillStyle = '#4d545b';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.fillStyle = '#c9a24b';
+        ctx.fillRect(p.x + 3, p.y + 2, 3, 2);
+      } else if (p.type === 'extinguisher') {
+        ctx.fillStyle = '#99322c';
+        ctx.beginPath();
+        ctx.arc(p.x + 4, p.y + 4, 3.6, 0, TWO_PI);
+        ctx.fill();
+      } else if (p.type === 'pillar') {
+        ctx.fillStyle = '#1f2328';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.fillStyle = '#5d646b';
+        ctx.fillRect(p.x + 3, p.y + 3, p.w - 6, p.h - 6);
+      } else if (p.type === 'stairs') {
+        // Concrete stair treads with step shading + steel handrail + bottom caution strip
+        ctx.fillStyle = '#34393e';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        const steps = 6;
+        const stepW = p.w / steps;
+        for (let s = 0; s < steps; s++) {
+          const shade = 52 + s * 6;
+          ctx.fillStyle = `rgb(${shade}, ${shade + 4}, ${shade + 8})`;
+          ctx.fillRect(p.x + s * stepW, p.y, stepW - 1, p.h);
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+          ctx.fillRect(p.x + (s + 1) * stepW - 1.5, p.y, 1.5, p.h);
+        }
+        // Bottom hazard caution strip on entry lip
+        ctx.fillStyle = SC.Textures.patterns.hazard || '#9a8438';
+        ctx.fillRect(p.x - 6, p.y, 6, p.h);
+        // Steel handrail bar
+        ctx.fillStyle = '#6f7882';
+        ctx.fillRect(p.x, p.y + 3, p.w, 3);
+        ctx.fillRect(p.x, p.y + p.h - 6, p.w, 3);
+        // Subtle exit arrow
+        ctx.strokeStyle = level.stairwellUnlocked ? '#6ba85a' : '#b83232';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        const midY = p.y + p.h * 0.5;
+        ctx.moveTo(p.x + 12, midY);
+        ctx.lineTo(p.x + p.w - 14, midY);
+        ctx.lineTo(p.x + p.w - 22, midY - 6);
+        ctx.moveTo(p.x + p.w - 14, midY);
+        ctx.lineTo(p.x + p.w - 22, midY + 6);
+        ctx.stroke();
+      } else if (p.type === 'workbench') {
+        // Subtle landing Workbench terminal crate
+        ctx.fillStyle = '#2d333a';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.strokeStyle = '#555c63';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1);
+        ctx.fillStyle = '#8a9a6b';
+        ctx.fillRect(p.x + 4, p.y + 4, 12, 7);
+        ctx.fillStyle = '#c9a24b';
+        ctx.fillRect(p.x + 20, p.y + 6, 5, 3);
+      }
+    }
+
+    // Draw Ammo/Med Restock Crates
+    if (level.crates) {
+      for (let i = 0; i < level.crates.length; i++) {
+        const c = level.crates[i];
+        const r = c.rect;
+        ctx.fillStyle = c.used ? '#2a2e33' : '#3a4635';
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+        ctx.strokeStyle = c.used ? '#1b1e22' : '#8a9a6b';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1);
+        if (!c.used) {
+          ctx.fillStyle = '#c9a24b';
+          ctx.fillRect(r.x + 4, r.y + 5, 5, 6);
+          ctx.fillStyle = '#d4d8dc';
+          ctx.fillRect(r.x + 13, r.y + 6, 5, 2);
+          ctx.fillRect(r.x + 14.5, r.y + 4.5, 2, 5);
+        }
+      }
+    }
+
+    // Status LED dot beside stairwell door
+    if (level.doors) {
+      for (let i = 0; i < level.doors.length; i++) {
+        const d = level.doors[i];
+        if (!d.lockedStairwell && !d.breachOnly) continue;
+        const ledColor = d.lockedStairwell
+          ? level.stairwellUnlocked
+            ? '#6ba85a'
+            : '#b83232'
+          : d.breached
+          ? '#6ba85a'
+          : '#d49b3a';
+        const pulse = 0.72 + Math.sin(time * 4) * 0.25;
+        ctx.fillStyle = ledColor;
+        ctx.globalAlpha = pulse;
+        ctx.beginPath();
+        ctx.arc(d.hingeX - 4, d.hingeY - 4, 3.2, 0, TWO_PI);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  /**
+   * Draws 2.5D extruded walls (#1f2328 outer rim + #5d646b top bevel + floor AO).
+   */
+  function drawWallAO(ctx, walls) {
+    if (!walls) return;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      ctx.fillRect(w.x - 5, w.y - 5, w.w + 10, w.h + 10);
+    }
+  }
+
+  function drawWalls25D(ctx, walls) {
+    if (!walls) return;
+    // Outer thick dark structural base
+    ctx.fillStyle = '#1f2328';
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      ctx.fillRect(w.x, w.y, w.w, w.h);
+    }
+    // Inset lighter top cap bevel
+    ctx.fillStyle = '#5d646b';
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      if (w.w > 4 && w.h > 4) {
+        ctx.fillRect(w.x + 2, w.y + 2, w.w - 4, w.h - 4);
+      }
+    }
+    // Crisp top-left edge catch light
+    ctx.fillStyle = 'rgba(180, 190, 200, 0.16)';
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      ctx.fillRect(w.x + 2, w.y + 2, Math.max(0, w.w - 4), 1.5);
+    }
+  }
+
+  function drawDoors(ctx, doors) {
+    if (!doors) return;
+    for (let i = 0; i < doors.length; i++) {
+      const d = doors[i];
+      const seg = SC.Lighting.getDoorLeafSegment(d);
+      const ang = d.baseAngle + d.currentAngle;
+
+      ctx.save();
+      ctx.translate(d.hingeX, d.hingeY);
+      ctx.rotate(ang);
+
+      // Door shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+      ctx.fillRect(0, -2, d.length, 8);
+
+      // Door leaf (walnut wood vs brushed steel)
+      ctx.fillStyle = d.material === 'steel' ? '#555c63' : '#4a382b';
+      ctx.fillRect(0, -3.5, d.length, 7);
+      ctx.strokeStyle = '#1a1e22';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, -3, d.length - 1, 6);
+
+      // Door handle hardware
+      ctx.fillStyle = '#9aa3ad';
+      ctx.fillRect(d.length - 8, -4.5, 4, 2);
+      ctx.fillRect(d.length - 8, 2.5, 4, 2);
+      ctx.restore();
+
+      // Hinge pin dot
+      ctx.fillStyle = '#202429';
+      ctx.beginPath();
+      ctx.arc(seg.x1, seg.y1, 3, 0, TWO_PI);
+      ctx.fill();
+    }
+  }
+
+  /* ========================================================================
+     MAIN GAME ENGINE CLASS
+     ======================================================================== */
+  class SectorClearGame {
+    constructor() {
+      this.canvas = document.getElementById('game-canvas');
+      this.ctx = this.canvas.getContext('2d');
+      this.lighting = new SC.Lighting.LightingRenderer();
+      this.save = SC.Armory.loadSave();
+      SC.Audio.setVolume(this.save.settings.volume);
+
+      this.state = 'title'; // 'title' | 'playing' | 'paused' | 'transition' | 'gameover'
+      this.activeModal = null; // null | 'speedrun' | 'workbench' | 'settings'
+      this.workbenchReturnTo = 'title'; // 'title' | 'playing' | 'gameover'
+      this.settingsReturnTo = 'title'; // 'title' | 'paused'
+
+      this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+      this.viewW = window.innerWidth || 1280;
+      this.viewH = window.innerHeight || 720;
+
+      // Input state
+      this.keys = new Set();
+      this.mouseScreen = { x: this.viewW * 0.65, y: this.viewH * 0.5 };
+      this.mouseWorld = { x: 200, y: 200 };
+      this.mouseDown = false;
+      this.mouseJustPressed = false;
+      this.leanDir = 0; // -1 left, 0 center, +1 right
+      this.leanAmount = 0; // smoothed -1..1
+      this.interactHoldTime = 0;
+      this.interactHandledThisHold = false;
+      this.interactHolding = false;
+
+      // Camera
+      this.camera = {
+        x: 320,
+        y: 240,
+        zoom: 1.0,
+        shakeTrauma: 0,
+        shakeX: 0,
+        shakeY: 0,
+        applyTransform: (ctx) => {
+          ctx.translate(this.viewW * 0.5 + this.camera.shakeX, this.viewH * 0.5 + this.camera.shakeY);
+          ctx.scale(this.camera.zoom, this.camera.zoom);
+          ctx.translate(-this.camera.x, -this.camera.y);
+        },
+      };
+
+      // Mode & Session state
+      this.mode = 'sweep'; // 'sweep' | 'speedrun'
+      this.speedrunDivision = 'standard'; // 'standard' | 'open'
+      this.ghostEnabled = true;
+
+      this.level = null;
+      this.decals = SC.Textures.createDecalSystem(300);
+      this.player = null;
+      this.weaponStats = null;
+
+      // Active pools & FX
+      this.tracers = [];
+      this.particles = [];
+      this.flashes = [];
+      this.hitMarkerTimer = 0;
+      this.hitMarkerKind = 'normal';
+      this.hitstopTimer = 0;
+      this.toastTimer = 0;
+      this.elapsedTime = 0;
+
+      // Speedrun tracking
+      this.srStarted = false;
+      this.srTimer = 0;
+      this.srShotsFired = 0;
+      this.srShotsHit = 0;
+      this.srCivHits = 0;
+      this.srVisitedSectors = new Set();
+      this.srCurrentSplits = [];
+      this.srLastSplitDelta = null;
+      this.srGhostRecord = [];
+      this.srGhostSampleAcc = 0;
+
+      // Sweep run tracking
+      this.sweepRun = null;
+
+      // Stairwell transition state (~2.2s sequence)
+      this.transition = null;
+
+      // Title backdrop mini-scene
+      this.titleScene = null;
+      this.titleTime = 0;
+
+      // Workbench UI & Live Preview Range
+      this.wbSelectedWeapon = this.save.equippedWeapon || 'mp9s';
+      this.wbHoverPreview = null;
+      this.wbPreviewCanvas = document.getElementById('wb-preview-canvas');
+      this.wbPreviewCtx = this.wbPreviewCanvas ? this.wbPreviewCanvas.getContext('2d') : null;
+      this.wbConcretePattern = null;
+      this.wbPreviewDirty = true;
+      this.wbPreviewMouse = { x: 240, y: 110 };
+      this.wbPreviewRecoil = 0;
+      this.wbPreviewFlash = 0;
+      this.wbPreviewTracers = [];
+      this.wbPreviewCasings = [];
+      this.wbPreviewTargetFlash = 0;
+
+      this._cacheDom();
+      SC.Textures.init(this.ctx);
+      this._buildTitleScene();
+      this._bindEvents();
+      this._handleResize();
+      this._syncSettingsUI();
+      this._updateTitleCareerLine();
+
+      // Check ?autostart=1 support
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('autostart') === '1') {
+        const m = params.get('mode');
+        if (m === 'speedrun') {
+          this.startSpeedrun('standard');
+        } else {
+          this.startSweep();
+        }
+      } else {
+        this._setState('title');
+      }
+
+      this._lastFrameTs = performance.now();
+      requestAnimationFrame((ts) => this._loop(ts));
+    }
+
+    _cacheDom() {
+      this.dom = {
+        hud: document.getElementById('hud'),
+        hudSector: document.getElementById('hud-sector-badge'),
+        hudToast: document.getElementById('hud-toast'),
+        hudModeReadout: document.getElementById('hud-mode-readout'),
+        hudSubReadout: document.getElementById('hud-sub-readout'),
+        hudSplitDelta: document.getElementById('hud-split-delta'),
+        hudBottomRight: document.getElementById('hud-bottom-right'),
+        hudWeaponTag: document.getElementById('hud-weapon-tag'),
+        hudAmmoCur: document.getElementById('hud-ammo-cur'),
+        hudAmmoRes: document.getElementById('hud-ammo-res'),
+        hudLightLabel: document.getElementById('hud-light-label'),
+        hudCapFill: document.getElementById('hud-cap-fill'),
+        hudHpLabel: document.getElementById('hud-hp-label'),
+        hudHpFill: document.getElementById('hud-hp-fill'),
+        hudHpGhost: document.getElementById('hud-hp-ghost'),
+        hudLandingBar: document.getElementById('hud-landing-bar'),
+        iconMuteWaves: document.getElementById('icon-mute-waves'),
+
+        screenTitle: document.getElementById('screen-title'),
+        screenSpeedrun: document.getElementById('screen-speedrun'),
+        screenWorkbench: document.getElementById('screen-workbench'),
+        screenSettings: document.getElementById('screen-settings'),
+        screenPause: document.getElementById('screen-pause'),
+        screenDebrief: document.getElementById('screen-debrief'),
+        screenTransition: document.getElementById('screen-transition'),
+
+        titleCareerLine: document.getElementById('title-career-line'),
+
+        // Speedrun submenu
+        btnDivStandard: document.getElementById('btn-div-standard'),
+        btnDivOpen: document.getElementById('btn-div-open'),
+        btnGhostToggle: document.getElementById('btn-ghost-toggle'),
+        srPbTime: document.getElementById('sr-pb-time'),
+        srLoadoutName: document.getElementById('sr-loadout-name'),
+        srLeaderboardBody: document.getElementById('sr-leaderboard-body'),
+
+        // Workbench
+        wbCreditsDisplay: document.getElementById('wb-credits-display'),
+        wbWeaponRail: document.getElementById('wb-weapon-rail'),
+        wbSelectedName: document.getElementById('wb-selected-name'),
+        wbSelectedDesc: document.getElementById('wb-selected-desc'),
+        btnWbPrimaryAction: document.getElementById('btn-wb-primary-action'),
+        wbAttachmentSlots: document.getElementById('wb-attachment-slots'),
+        wbUpgradeGrid: document.getElementById('wb-upgrade-grid'),
+        wbStatBars: document.getElementById('wb-stat-bars'),
+        wbItemNote: document.getElementById('wb-item-note'),
+
+        // Transition card
+        transFloorLine: document.getElementById('trans-floor-line'),
+        transLayoutLine: document.getElementById('trans-layout-line'),
+        transPips: document.getElementById('trans-pips'),
+        transTierLabel: document.getElementById('trans-tier-label'),
+        transPreviewLine: document.getElementById('trans-preview-line'),
+        transSkipHint: document.getElementById('trans-skip-hint'),
+
+        // Debrief
+        debriefTitle: document.getElementById('debrief-title'),
+        debriefSubtitle: document.getElementById('debrief-subtitle'),
+        debriefBadge: document.getElementById('debrief-badge'),
+        debriefMetrics: document.getElementById('debrief-metrics'),
+        debriefSplits: document.getElementById('debrief-splits'),
+        btnDebriefWb: document.getElementById('btn-debrief-wb'),
+      };
+    }
+
+    _buildTitleScene() {
+      // Realistic concrete doorway scene for idle breathing operator backdrop
+      const sectors = [
+        { id: 'T1', archetype: 'STORAGE', isClosedRoom: false, x: 40, y: 40, w: 280, h: 320 },
+        { id: 'T2', archetype: 'OFFICE', isClosedRoom: false, x: 320, y: 40, w: 380, h: 320 },
+      ];
+      const walls = [
+        { x: 34, y: 34, w: 672, h: 12 },
+        { x: 34, y: 354, w: 672, h: 12 },
+        { x: 34, y: 34, w: 12, h: 332 },
+        { x: 694, y: 34, w: 12, h: 332 },
+        // Concrete doorway partition with 56px opening
+        { x: 314, y: 34, w: 12, h: 138 },
+        { x: 314, y: 228, w: 12, h: 138 },
+      ];
+      const wallSegments = [];
+      for (const w of walls) {
+        wallSegments.push({ x1: w.x, y1: w.y, x2: w.x + w.w, y2: w.y });
+        wallSegments.push({ x1: w.x + w.w, y1: w.y, x2: w.x + w.w, y2: w.y + w.h });
+        wallSegments.push({ x1: w.x + w.w, y1: w.y + w.h, x2: w.x, y2: w.y + w.h });
+        wallSegments.push({ x1: w.x, y1: w.y + w.h, x2: w.x, y2: w.y });
+      }
+      const props = [
+        { type: 'desk', x: 410, y: 118, w: 72, h: 28, solid: true, blocksLight: false, hasMonitor: true },
+        { type: 'chair', x: 438, y: 152, w: 16, h: 16, solid: false, blocksLight: false },
+        { type: 'cabinet', x: 545, y: 88, w: 24, h: 28, solid: true, blocksLight: true },
+        { type: 'shelf', x: 430, y: 256, w: 86, h: 22, solid: true, blocksLight: true },
+        { type: 'crate', x: 218, y: 266, w: 28, h: 24, solid: true, blocksLight: false },
+        { type: 'paper', x: 382, y: 196, w: 8, h: 10, angle: 0.4, solid: false, blocksLight: false },
+        { type: 'paper', x: 486, y: 214, w: 8, h: 10, angle: -0.7, solid: false, blocksLight: false },
+      ];
+      this.titleScene = {
+        sectors,
+        walls,
+        wallSegments,
+        doors: [],
+        props,
+        crates: [],
+        operator: { x: 274, y: 200 },
+      };
+    }
+
+    _setState(next) {
+      this.state = next;
+      document.body.dataset.state = next === 'transition' ? 'playing' : next;
+      if (next !== 'playing') {
+        this.keys.clear();
+        this.mouseDown = false;
+        this.interactHolding = false;
+      }
+
+      this.dom.screenTitle.classList.toggle('hidden', next !== 'title' || this.activeModal !== null);
+      this.dom.screenPause.classList.toggle('hidden', next !== 'paused' || this.activeModal !== null);
+      this.dom.screenDebrief.classList.toggle('hidden', next !== 'gameover' || this.activeModal !== null);
+      this.dom.hud.classList.toggle('hidden', next !== 'playing');
+
+      if (next === 'title') {
+        this._updateTitleCareerLine();
+      }
+    }
+
+    _openModal(name, returnTo) {
+      this.activeModal = name;
+      document.body.dataset.modal = 'open';
+      this.keys.clear();
+      this.mouseDown = false;
+
+      this.dom.screenTitle.classList.add('hidden');
+      this.dom.screenPause.classList.add('hidden');
+      this.dom.screenDebrief.classList.add('hidden');
+      this.dom.screenSpeedrun.classList.toggle('hidden', name !== 'speedrun');
+      this.dom.screenWorkbench.classList.toggle('hidden', name !== 'workbench');
+      this.dom.screenSettings.classList.toggle('hidden', name !== 'settings');
+
+      if (name === 'speedrun') {
+        this._renderSpeedrunMenu();
+      } else if (name === 'workbench') {
+        this.workbenchReturnTo = returnTo || 'title';
+        this.wbSelectedWeapon = this.save.equippedWeapon || 'mp9s';
+        this.wbHoverPreview = null;
+        this._renderWorkbench();
+      } else if (name === 'settings') {
+        this.settingsReturnTo = returnTo || 'title';
+        this._syncSettingsUI();
+      }
+    }
+
+    _closeModal() {
+      const closed = this.activeModal;
+      this.activeModal = null;
+      delete document.body.dataset.modal;
+      this.dom.screenSpeedrun.classList.add('hidden');
+      this.dom.screenWorkbench.classList.add('hidden');
+      this.dom.screenSettings.classList.add('hidden');
+
+      if (closed === 'workbench' && this.workbenchReturnTo === 'playing') {
+        this._refreshActiveWeaponAfterWorkbench();
+        this._setState('playing');
+      } else if (closed === 'workbench' && this.workbenchReturnTo === 'gameover') {
+        this._setState('gameover');
+      } else if (closed === 'settings' && this.settingsReturnTo === 'paused') {
+        this._setState('paused');
+      } else {
+        this._setState(this.state);
+      }
+    }
+
+    _updateTitleCareerLine() {
+      const wName = (SC.Armory.WEAPONS[this.save.equippedWeapon] || SC.Armory.WEAPONS.mp9s).name;
+      this.dom.titleCareerLine.innerHTML =
+        `<span>CREDITS: ${this.save.credits} SC</span>` +
+        `<span aria-hidden="true">·</span>` +
+        `<span>BEST FLOOR: F${this.save.sweepStats.bestStory || 0}</span>` +
+        `<span aria-hidden="true">·</span>` +
+        `<span>EQUIPPED: ${wName}</span>`;
+    }
+
+    _bindEvents() {
+      window.addEventListener('resize', () => this._handleResize());
+
+      // Focus-loss input hygiene (never auto-pause on blur!)
+      window.addEventListener('blur', () => {
+        this.keys.clear();
+        this.mouseDown = false;
+        this.interactHolding = false;
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          this.keys.clear();
+          this.mouseDown = false;
+          this.interactHolding = false;
+        }
+      });
+
+      // Unlock Web Audio on first gesture
+      const unlockAudio = () => SC.Audio.unlock();
+      window.addEventListener('pointerdown', unlockAudio, { passive: true });
+      window.addEventListener('keydown', unlockAudio, { passive: true });
+
+      // Title buttons
+      document.getElementById('btn-title-sweep').addEventListener('click', (e) => {
+        e.currentTarget.blur();
+        SC.Audio.playUiClick(true);
+        this.startSweep();
+      });
+      document.getElementById('btn-title-speedrun').addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this._openModal('speedrun', 'title');
+      });
+      document.getElementById('btn-title-workbench').addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this._openModal('workbench', 'title');
+      });
+      document.getElementById('btn-title-settings').addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this._openModal('settings', 'title');
+      });
+
+      // Speedrun Sub-Menu
+      this.dom.btnDivStandard.addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this.speedrunDivision = 'standard';
+        this._renderSpeedrunMenu();
+      });
+      this.dom.btnDivOpen.addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this.speedrunDivision = 'open';
+        this._renderSpeedrunMenu();
+      });
+      this.dom.btnGhostToggle.addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this.ghostEnabled = !this.ghostEnabled;
+        this._renderSpeedrunMenu();
+      });
+      document.getElementById('btn-sr-back').addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this._closeModal();
+      });
+      document.getElementById('btn-sr-start').addEventListener('click', (e) => {
+        e.currentTarget.blur();
+        SC.Audio.playUiClick(true);
+        this._closeModal();
+        this.startSpeedrun(this.speedrunDivision);
+      });
+
+      // Workbench Close & Live Preview Canvas Interaction
+      document.getElementById('btn-wb-close').addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this._closeModal();
+      });
+      if (this.wbPreviewCanvas) {
+        this.wbPreviewCanvas.addEventListener('mousemove', (e) => {
+          const rect = this.wbPreviewCanvas.getBoundingClientRect();
+          this.wbPreviewMouse.x = ((e.clientX - rect.left) / rect.width) * this.wbPreviewCanvas.width;
+          this.wbPreviewMouse.y = ((e.clientY - rect.top) / rect.height) * this.wbPreviewCanvas.height;
+          this.wbPreviewDirty = true;
+        });
+        this.wbPreviewCanvas.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
+          SC.Audio.unlock();
+          this.wbPreviewDirty = true;
+          this._fireWorkbenchPreviewShot();
+        });
+      }
+
+      // Settings controls (all 9 live settings — strictly NO Shadow Persistence toggle)
+      document.querySelectorAll('#screen-settings .seg-group').forEach((group) => {
+        const key = group.dataset.setting;
+        group.querySelectorAll('.seg-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            SC.Audio.playUiClick(false);
+            this.save.settings[key] = btn.dataset.val;
+            SC.Armory.writeSave(this.save);
+            this._syncSettingsUI();
+            this._applyLiveSettings();
+          });
+        });
+      });
+
+      const volSlider = document.getElementById('slider-volume');
+      const shakeSlider = document.getElementById('slider-shake');
+      volSlider.addEventListener('input', () => {
+        const v = Number(volSlider.value) / 100;
+        this.save.settings.volume = v;
+        document.getElementById('val-volume').textContent = Math.round(v * 100) + '%';
+        SC.Audio.setVolume(v);
+        SC.Armory.writeSave(this.save);
+      });
+      shakeSlider.addEventListener('input', () => {
+        const v = Number(shakeSlider.value) / 100;
+        this.save.settings.screenShake = v;
+        document.getElementById('val-shake').textContent = Math.round(v * 100) + '%';
+        SC.Armory.writeSave(this.save);
+      });
+      document.getElementById('btn-settings-close').addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this._closeModal();
+      });
+
+      // Pause Modal buttons
+      document.getElementById('btn-pause-resume').addEventListener('click', (e) => {
+        e.currentTarget.blur();
+        SC.Audio.playUiClick(false);
+        this._setState('playing');
+      });
+      document.getElementById('btn-pause-settings').addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this._openModal('settings', 'paused');
+      });
+      document.getElementById('btn-pause-restart').addEventListener('click', (e) => {
+        e.currentTarget.blur();
+        SC.Audio.playUiClick(true);
+        if (this.mode === 'speedrun') this.startSpeedrun(this.speedrunDivision);
+        else this.startSweep();
+      });
+      document.getElementById('btn-pause-menu').addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this._setState('title');
+      });
+
+      // HUD Utility & Landing buttons
+      document.getElementById('btn-hud-mute').addEventListener('click', (e) => {
+        e.currentTarget.blur();
+        SC.Audio.setMuted(!SC.Audio.muted);
+        this.dom.iconMuteWaves.style.opacity = SC.Audio.muted ? '0.2' : '1';
+      });
+      document.getElementById('btn-hud-pause').addEventListener('click', (e) => {
+        e.currentTarget.blur();
+        if (this.state === 'playing') this._setState('paused');
+      });
+      document.getElementById('btn-landing-wb').addEventListener('click', (e) => {
+        e.currentTarget.blur();
+        if (this.state === 'playing' && this.mode === 'sweep') {
+          SC.Audio.playUiClick(false);
+          this._openModal('workbench', 'playing');
+        }
+      });
+      document.getElementById('btn-landing-extract').addEventListener('click', (e) => {
+        e.currentTarget.blur();
+        if (this.state === 'playing' && this.mode === 'sweep' && this.level && this.level.stairwellUnlocked) {
+          SC.Audio.playUiClick(true);
+          this._finishSweepRun('extracted');
+        }
+      });
+
+      // Debrief Modal buttons
+      document.getElementById('btn-debrief-menu').addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this._setState('title');
+      });
+      this.dom.btnDebriefWb.addEventListener('click', () => {
+        SC.Audio.playUiClick(false);
+        this._openModal('workbench', 'gameover');
+      });
+      document.getElementById('btn-debrief-retry').addEventListener('click', (e) => {
+        e.currentTarget.blur();
+        SC.Audio.playUiClick(true);
+        if (this.mode === 'speedrun') this.startSpeedrun(this.speedrunDivision);
+        else this.startSweep();
+      });
+
+      // Transition card click-to-skip after 0.6s
+      this.dom.screenTransition.addEventListener('click', () => {
+        if (this.state === 'transition' && this.transition && this.transition.elapsed >= 0.6) {
+          this._finishStairwellTransition();
+        }
+      });
+
+      // Keyboard Controls on window
+      window.addEventListener('keydown', (e) => this._onKeyDown(e));
+      window.addEventListener('keyup', (e) => this._onKeyUp(e));
+
+      // Mouse Aim, Fire & Right-Click Light Toggle on Canvas
+      this.canvas.addEventListener('mousemove', (e) => {
+        const rect = this.canvas.getBoundingClientRect();
+        this.mouseScreen.x = e.clientX - rect.left;
+        this.mouseScreen.y = e.clientY - rect.top;
+      });
+      this.canvas.addEventListener('mousedown', (e) => {
+        if (this.state === 'transition' && this.transition && this.transition.elapsed >= 0.6) {
+          this._finishStairwellTransition();
+          return;
+        }
+        if (this.state !== 'playing' || this.activeModal) return;
+        if (e.button === 0) {
+          this.mouseDown = true;
+          this.mouseJustPressed = true;
+        } else if (e.button === 2) {
+          this._toggleFlashlight();
+        }
+      });
+      window.addEventListener('mouseup', (e) => {
+        if (e.button === 0) this.mouseDown = false;
+      });
+      this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    }
+
+    _onKeyDown(e) {
+      const code = e.code;
+
+      // Title screen Enter/Space handshake
+      if (this.state === 'title' && !this.activeModal) {
+        if (code === 'Enter' || code === 'Space') {
+          e.preventDefault();
+          SC.Audio.playUiClick(true);
+          this.startSweep();
+          return;
+        }
+      }
+
+      // Skip stairwell transition after 0.6s
+      if (this.state === 'transition' && this.transition) {
+        if ((code === 'Space' || code === 'Tab' || code === 'Enter') && this.transition.elapsed >= 0.6) {
+          e.preventDefault();
+          this._finishStairwellTransition();
+        }
+        return;
+      }
+
+      // Close modal with Escape
+      if (this.activeModal && code === 'Escape') {
+        e.preventDefault();
+        this._closeModal();
+        return;
+      }
+
+      // Pause / Resume with Esc or P
+      if ((code === 'Escape' || code === 'KeyP') && !this.activeModal) {
+        if (this.state === 'playing') {
+          e.preventDefault();
+          this._setState('paused');
+          return;
+        }
+        if (this.state === 'paused') {
+          e.preventDefault();
+          this._setState('playing');
+          return;
+        }
+      }
+
+      if (this.state !== 'playing' || this.activeModal) return;
+
+      // Instant zero-loading restart in Speedrun Mode (Space / Tab)
+      if (this.mode === 'speedrun' && (code === 'Space' || code === 'Tab')) {
+        e.preventDefault();
+        this.startSpeedrun(this.speedrunDivision);
+        return;
+      }
+
+      // Prevent browser scroll/tab focus hijack during play
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(code)) {
+        e.preventDefault();
+      }
+
+      const wasDown = this.keys.has(code);
+      this.keys.add(code);
+
+      if (!wasDown) {
+        if (code === 'KeyG') {
+          this._toggleFlashlight();
+        } else if (code === 'KeyR') {
+          this._startReload();
+        } else if (code === 'KeyM') {
+          SC.Audio.setMuted(!SC.Audio.muted);
+          this.dom.iconMuteWaves.style.opacity = SC.Audio.muted ? '0.2' : '1';
+        } else if (code === 'KeyQ') {
+          if (this.save.settings.leanMode === 'toggle') {
+            this.leanDir = this.leanDir === -1 ? 0 : -1;
+          }
+        } else if (code === 'KeyE') {
+          if (this.save.settings.leanMode === 'toggle') {
+            this.leanDir = this.leanDir === 1 ? 0 : 1;
+          }
+        } else if (code === 'KeyF') {
+          // Shift+F triggers instant breach; otherwise track hold vs tap
+          if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) {
+            this._triggerInteract(true);
+            this.interactHandledThisHold = true;
+          } else {
+            this.interactHolding = true;
+            this.interactHoldTime = 0;
+            this.interactHandledThisHold = false;
+          }
+        } else if (code === 'KeyX') {
+          if (this.mode === 'sweep' && this._isPlayerOnUnlockedLanding()) {
+            this._finishSweepRun('extracted');
+          }
+        }
+      }
+    }
+
+    _onKeyUp(e) {
+      const code = e.code;
+      this.keys.delete(code);
+
+      if (code === 'KeyF' && this.interactHolding) {
+        if (!this.interactHandledThisHold && this.state === 'playing' && !this.activeModal) {
+          this._triggerInteract(false);
+        }
+        this.interactHolding = false;
+        this.interactHoldTime = 0;
+        this.interactHandledThisHold = false;
+      }
+    }
+
+    _handleResize() {
+      this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+      this.viewW = window.innerWidth || 1280;
+      this.viewH = window.innerHeight || 720;
+      this.canvas.width = Math.floor(this.viewW * this.dpr);
+      this.canvas.height = Math.floor(this.viewH * this.dpr);
+      this.lighting.ensureSize(this.canvas.width, this.canvas.height);
+    }
+
+    _screenToWorld(sx, sy) {
+      return {
+        x: (sx - this.viewW * 0.5 - this.camera.shakeX) / this.camera.zoom + this.camera.x,
+        y: (sy - this.viewH * 0.5 - this.camera.shakeY) / this.camera.zoom + this.camera.y,
+      };
+    }
+
+    _syncSettingsUI() {
+      const s = this.save.settings;
+      document.querySelectorAll('#screen-settings .seg-group').forEach((group) => {
+        const key = group.dataset.setting;
+        const val = s[key];
+        group.querySelectorAll('.seg-btn').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.val === val);
+        });
+      });
+      document.getElementById('slider-volume').value = String(Math.round(s.volume * 100));
+      document.getElementById('val-volume').textContent = Math.round(s.volume * 100) + '%';
+      document.getElementById('slider-shake').value = String(Math.round(s.screenShake * 100));
+      document.getElementById('val-shake').textContent = Math.round(s.screenShake * 100) + '%';
+    }
+
+    _applyLiveSettings() {
+      if (this.player) {
+        const isStd = this.mode === 'speedrun' && this.speedrunDivision === 'standard';
+        const wId = isStd ? 'mp9s' : this.save.equippedWeapon;
+        this.weaponStats = SC.Armory.computeWeaponStats(
+          wId,
+          this.save.weaponLoadouts[wId],
+          this.save.weaponUpgrades[wId],
+          this.save.settings,
+          { standardIssue: isStd }
+        );
+        this.dom.hudBottomRight.classList.toggle('hidden', this.save.settings.hudMode === 'diegetic');
+      }
+    }
+
+    _refreshActiveWeaponAfterWorkbench() {
+      if (!this.player) return;
+      const wId = this.save.equippedWeapon;
+      this.weaponStats = SC.Armory.computeWeaponStats(
+        wId,
+        this.save.weaponLoadouts[wId],
+        this.save.weaponUpgrades[wId],
+        this.save.settings,
+        { standardIssue: false }
+      );
+      this.player.ammo = this.weaponStats.magSize;
+      this.player.reserve = this.weaponStats.magSize * this.weaponStats.reserveMags;
+      this.player.reloading = false;
+      this.player.reloadTimer = 0;
+    }
+
+    /* ======================================================================
+       SPEEDRUN SUB-MENU & WORKBENCH UI RENDERING
+       ====================================================================== */
+    _renderSpeedrunMenu() {
+      const div = this.speedrunDivision;
+      this.dom.btnDivStandard.classList.toggle('active', div === 'standard');
+      this.dom.btnDivOpen.classList.toggle('active', div === 'open');
+      this.dom.btnGhostToggle.textContent = 'PB GHOST: ' + (this.ghostEnabled ? 'ON' : 'OFF');
+
+      const record = this.save.speedrun[div];
+      this.dom.srPbTime.textContent = record.bestTime != null ? formatTime(record.bestTime) : '--.--s';
+      if (div === 'standard') {
+        const sup = this.save.settings.standardSuppression === 'suppressed' ? 'SUPPRESSED' : 'UNSUPPRESSED';
+        this.dom.srLoadoutName.textContent = `MP9-S STOCK (${sup})`;
+      } else {
+        const wName = (SC.Armory.WEAPONS[this.save.equippedWeapon] || SC.Armory.WEAPONS.mp9s).name;
+        this.dom.srLoadoutName.textContent = `${wName} (WORKBENCH)`;
+      }
+
+      const tbody = this.dom.srLeaderboardBody;
+      tbody.innerHTML = '';
+      if (!record.leaderboard || !record.leaderboard.length) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = '<td colspan="6" class="leaderboard-empty">NO RECORDED RUNS YET — COMPLETE THE KILLHOUSE TO SET A PERSONAL BEST</td>';
+        tbody.appendChild(tr);
+      } else {
+        record.leaderboard.slice(0, 10).forEach((entry, idx) => {
+          const tr = document.createElement('tr');
+          tr.innerHTML =
+            `<td>${idx + 1}</td>` +
+            `<td style="color:#edf2e4;font-weight:700">${formatTime(entry.finalTime)}</td>` +
+            `<td>${formatTime(entry.rawTime)}</td>` +
+            `<td style="color:${entry.penalty > 0 ? '#b84444' : '#6ba85a'}">+${entry.penalty.toFixed(2)}s</td>` +
+            `<td>${entry.accuracy}%</td>` +
+            `<td>${entry.weapon}</td>`;
+          tbody.appendChild(tr);
+        });
+      }
+    }
+
+    _getWorkbenchComputedStats(previewOverride) {
+      const wId = this.wbSelectedWeapon;
+      const baseLoadout = Object.assign({}, this.save.weaponLoadouts[wId] || SC.Armory.defaultWeaponLoadout());
+      const baseUpgrades = Object.assign({}, this.save.weaponUpgrades[wId] || SC.Armory.defaultWeaponUpgrades());
+      if (previewOverride) {
+        if (previewOverride.slot) baseLoadout[previewOverride.slot] = previewOverride.attId;
+        if (previewOverride.upgradeKey) {
+          baseUpgrades[previewOverride.upgradeKey] = Math.min(5, (baseUpgrades[previewOverride.upgradeKey] || 1) + 1);
+        }
+      }
+      return SC.Armory.computeWeaponStats(wId, baseLoadout, baseUpgrades, this.save.settings, { standardIssue: false });
+    }
+
+    _renderWorkbench() {
+      const save = this.save;
+      const wId = this.wbSelectedWeapon;
+      const weapon = SC.Armory.WEAPONS[wId];
+      const owned = save.ownedWeapons.includes(wId);
+      const equipped = save.equippedWeapon === wId;
+
+      this.dom.wbCreditsDisplay.textContent = `${save.credits} SC`;
+      this.dom.wbSelectedName.textContent = `${weapon.name} · ${weapon.role.toUpperCase()}`;
+      this.dom.wbSelectedDesc.textContent = weapon.description;
+
+      // Weapon Selector Rail
+      this.dom.wbWeaponRail.innerHTML = '';
+      for (const id of SC.Armory.WEAPON_ORDER) {
+        const w = SC.Armory.WEAPONS[id];
+        const isOwned = save.ownedWeapons.includes(id);
+        const isEq = save.equippedWeapon === id;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'wb-weapon-btn' + (id === wId ? ' selected' : '');
+        const stateLabel = isEq ? 'EQUIPPED' : isOwned ? 'OWNED' : `${w.cost} SC`;
+        const stateCls = isEq ? 'equipped' : isOwned ? 'owned' : '';
+        btn.innerHTML =
+          `<div class="wb-weapon-top"><span class="wb-weapon-name">${w.name}</span><span class="wb-weapon-state ${stateCls} tabular">${stateLabel}</span></div>` +
+          `<span class="wb-weapon-role">${w.role}</span>`;
+        btn.addEventListener('click', () => {
+          SC.Audio.playUiClick(false);
+          this.wbSelectedWeapon = id;
+          this.wbHoverPreview = null;
+          this._renderWorkbench();
+        });
+        this.dom.wbWeaponRail.appendChild(btn);
+      }
+
+      // Primary Buy / Equip Weapon button
+      const pBtn = this.dom.btnWbPrimaryAction;
+      if (equipped) {
+        pBtn.textContent = 'EQUIPPED';
+        pBtn.disabled = true;
+        pBtn.className = 'btn btn-primary btn-compact';
+      } else if (owned) {
+        pBtn.textContent = 'EQUIP WEAPON';
+        pBtn.disabled = false;
+        pBtn.className = 'btn btn-primary btn-compact';
+        pBtn.onclick = () => {
+          SC.Audio.playUiClick(true);
+          save.equippedWeapon = wId;
+          SC.Armory.writeSave(save);
+          this._renderWorkbench();
+        };
+      } else {
+        const canAfford = save.credits >= weapon.cost;
+        pBtn.textContent = `PURCHASE (${weapon.cost} SC)`;
+        pBtn.disabled = !canAfford;
+        pBtn.className = 'btn btn-amber btn-compact';
+        pBtn.onclick = () => {
+          if (save.credits < weapon.cost) return;
+          SC.Audio.playUiClick(true);
+          save.credits -= weapon.cost;
+          save.ownedWeapons.push(wId);
+          save.equippedWeapon = wId;
+          SC.Armory.writeSave(save);
+          this._renderWorkbench();
+        };
+      }
+
+      // Attachment Slot Pickers
+      const curLoadout = save.weaponLoadouts[wId] || SC.Armory.defaultWeaponLoadout();
+      this.dom.wbAttachmentSlots.innerHTML = '';
+      for (const slot of SC.Armory.ATTACHMENT_SLOTS) {
+        const box = document.createElement('div');
+        box.className = 'wb-slot-box';
+        box.innerHTML = `<div class="wb-section-label">${slot.label}</div>`;
+        const list = document.createElement('div');
+        list.className = 'wb-att-list';
+
+        for (const attId of slot.items) {
+          const att = SC.Armory.ATTACHMENTS[attId];
+          const isAttOwned = save.ownedAttachments.includes(attId);
+          const isActive = curLoadout[slot.key] === attId;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'wb-att-btn' + (isActive ? ' active' : '');
+          btn.disabled = !owned;
+          const priceText = isActive ? 'ACTIVE' : isAttOwned ? 'OWNED' : `${att.cost} SC`;
+          const priceCls = isActive ? 'active' : isAttOwned ? 'owned' : '';
+          btn.innerHTML = `<span>${att.name}</span><span class="wb-att-price ${priceCls} tabular">${priceText}</span>`;
+
+          btn.addEventListener('mouseenter', () => {
+            this.wbHoverPreview = { slot: slot.key, attId, desc: att.desc };
+            this._renderWorkbenchStats();
+          });
+          btn.addEventListener('mouseleave', () => {
+            this.wbHoverPreview = null;
+            this._renderWorkbenchStats();
+          });
+          btn.addEventListener('click', () => {
+            if (!owned) return;
+            if (!isAttOwned) {
+              if (save.credits < att.cost) {
+                SC.Audio.playDryFire();
+                return;
+              }
+              save.credits -= att.cost;
+              save.ownedAttachments.push(attId);
+            }
+            SC.Audio.playUiClick(true);
+            save.weaponLoadouts[wId][slot.key] = attId;
+            SC.Armory.writeSave(save);
+            this.wbHoverPreview = null;
+            this._renderWorkbench();
+          });
+          list.appendChild(btn);
+        }
+        box.appendChild(list);
+        this.dom.wbAttachmentSlots.appendChild(box);
+      }
+
+      // Lv 1-5 Incremental Upgrade Tracks
+      const curUp = save.weaponUpgrades[wId] || SC.Armory.defaultWeaponUpgrades();
+      this.dom.wbUpgradeGrid.innerHTML = '';
+      for (const track of SC.Armory.UPGRADE_TRACKS) {
+        const lv = curUp[track.key] || 1;
+        const isMax = lv >= 5;
+        const nextCost = isMax ? 0 : track.costs[lv];
+        const canBuy = owned && !isMax && save.credits >= nextCost;
+
+        const row = document.createElement('div');
+        row.className = 'wb-up-row';
+
+        let pipsHtml = '';
+        for (let p = 1; p <= 5; p++) {
+          pipsHtml += `<span class="wb-pip${p <= lv ? ' filled' : ''}"></span>`;
+        }
+
+        row.innerHTML =
+          `<div class="wb-up-top"><span class="wb-up-name">${track.label} LV ${lv}</span><div class="wb-up-pips">${pipsHtml}</div></div>` +
+          `<div class="wb-up-bottom"><span class="wb-up-desc">${track.desc}</span></div>`;
+
+        const uBtn = document.createElement('button');
+        uBtn.type = 'button';
+        uBtn.className = 'btn btn-compact' + (canBuy ? ' btn-amber' : '');
+        uBtn.disabled = !canBuy;
+        uBtn.textContent = isMax ? 'MAXED' : `UPGRADE · ${nextCost} SC`;
+        uBtn.addEventListener('mouseenter', () => {
+          if (!isMax) {
+            this.wbHoverPreview = { upgradeKey: track.key, desc: `${track.label} LV ${lv} -> ${lv + 1}: ${track.desc}` };
+            this._renderWorkbenchStats();
+          }
+        });
+        uBtn.addEventListener('mouseleave', () => {
+          this.wbHoverPreview = null;
+          this._renderWorkbenchStats();
+        });
+        uBtn.addEventListener('click', () => {
+          if (!canBuy) return;
+          SC.Audio.playUiClick(true);
+          save.credits -= nextCost;
+          save.weaponUpgrades[wId][track.key] = lv + 1;
+          SC.Armory.writeSave(save);
+          this.wbHoverPreview = null;
+          this._renderWorkbench();
+        });
+        row.querySelector('.wb-up-bottom').appendChild(uBtn);
+        this.dom.wbUpgradeGrid.appendChild(row);
+      }
+
+      this._renderWorkbenchStats();
+      this.wbPreviewDirty = true;
+    }
+
+    _renderWorkbenchStats() {
+      this.wbPreviewDirty = true;
+      const base = this._getWorkbenchComputedStats(null);
+      const preview = this.wbHoverPreview ? this._getWorkbenchComputedStats(this.wbHoverPreview) : base;
+
+      const rows = [
+        { key: 'damage', label: 'DAMAGE', val: Math.round(base.damage * base.pellets) + (base.pellets > 1 ? ` (${base.pellets}x)` : '') },
+        { key: 'fireRate', label: 'FIRE RATE', val: base.fireRate.toFixed(1) + '/s' },
+        { key: 'magSize', label: 'MAG SIZE', val: String(base.magSize) },
+        { key: 'reloadSpeed', label: 'RELOAD SPEED', val: base.tacReload.toFixed(2) + 's' },
+        { key: 'control', label: 'RECOIL / SPREAD', val: Math.round(base.bars.control) + '%' },
+        { key: 'stealth', label: 'NOISE CONTROL', val: base.suppressed ? 'SUPPRESSED' : Math.round(base.noise) + 'm' },
+      ];
+
+      this.dom.wbStatBars.innerHTML = '';
+      for (const r of rows) {
+        const bv = base.bars[r.key];
+        const pv = preview.bars[r.key];
+        const diff = pv - bv;
+        const deltaHtml =
+          diff > 0
+            ? `<span class="wb-delta-pos">+${diff}</span>`
+            : diff < 0
+            ? `<span class="wb-delta-neg">${diff}</span>`
+            : '';
+
+        const barExtra =
+          diff > 0
+            ? `<div class="wb-bar-delta-pos" style="left:${bv}%;width:${diff}%"></div>`
+            : diff < 0
+            ? `<div class="wb-bar-delta-neg" style="left:${pv}%;width:${-diff}%"></div>`
+            : '';
+
+        const el = document.createElement('div');
+        el.className = 'wb-stat-row';
+        el.innerHTML =
+          `<div class="wb-stat-top"><span class="wb-stat-label">${r.label}</span><span class="wb-stat-val tabular">${r.val}${deltaHtml}</span></div>` +
+          `<div class="wb-bar-track"><div class="wb-bar-fill" style="width:${Math.min(bv, pv)}%"></div>${barExtra}</div>`;
+        this.dom.wbStatBars.appendChild(el);
+      }
+
+      this.dom.wbItemNote.textContent =
+        (this.wbHoverPreview && this.wbHoverPreview.desc) ||
+        'Hover attachments or upgrades for live ballistic delta preview. Click range box to test fire.';
+    }
+
+    _fireWorkbenchPreviewShot() {
+      const stats = this._getWorkbenchComputedStats(this.wbHoverPreview);
+      const opX = 76;
+      const opY = 110;
+      const angle = Math.atan2(this.wbPreviewMouse.y - opY, this.wbPreviewMouse.x - opX);
+      const muzzleX = opX + Math.cos(angle) * stats.muzzleLen;
+      const muzzleY = opY + Math.sin(angle) * stats.muzzleLen;
+
+      SC.Audio.playWeaponShot(stats.weaponId, stats.suppressed, true, 0.85);
+      this.wbPreviewRecoil = Math.min(7, stats.recoilKick * 1.4);
+      this.wbPreviewFlash = 0.085;
+
+      // Mini range geometry: cover wall at x=165..177, y=126..188 + silhouette target at (262, 108)
+      const segs = [
+        { x1: 165, y1: 126, x2: 177, y2: 126 },
+        { x1: 177, y1: 126, x2: 177, y2: 188 },
+        { x1: 177, y1: 188, x2: 165, y2: 188 },
+        { x1: 165, y1: 188, x2: 165, y2: 126 },
+        { x1: 0, y1: 0, x2: 320, y2: 0 },
+        { x1: 320, y1: 0, x2: 320, y2: 220 },
+        { x1: 320, y1: 220, x2: 0, y2: 220 },
+        { x1: 0, y1: 220, x2: 0, y2: 0 },
+      ];
+
+      for (let p = 0; p < stats.pellets; p++) {
+        const shotAng = angle + (Math.random() - 0.5) * stats.spread;
+        const hit = SC.Lighting.castRay(muzzleX, muzzleY, shotAng, 310, segs);
+        const dx = Math.cos(shotAng);
+        const dy = Math.sin(shotAng);
+        const tTarget = rayCircleIntersect(muzzleX, muzzleY, dx, dy, 262, 108, 15, hit.dist);
+        const endX = tTarget != null ? muzzleX + dx * tTarget : hit.x;
+        const endY = tTarget != null ? muzzleY + dy * tTarget : hit.y;
+        if (tTarget != null) {
+          this.wbPreviewTargetFlash = 0.14;
+          SC.Audio.playHitMarker('normal');
+        }
+        this.wbPreviewTracers.push({ x1: muzzleX, y1: muzzleY, x2: endX, y2: endY, life: 0.09 });
+      }
+
+      // Eject brass casing
+      const ejectAng = angle + Math.PI * 0.5 + (Math.random() - 0.5) * 0.5;
+      this.wbPreviewCasings.push({
+        x: opX + Math.cos(angle) * 8,
+        y: opY + Math.sin(angle) * 8,
+        vx: Math.cos(ejectAng) * (35 + Math.random() * 25),
+        vy: Math.sin(ejectAng) * (35 + Math.random() * 25),
+        angle: Math.random() * TWO_PI,
+        life: 1.8,
+        isShell: stats.weaponId === 'm1014',
+      });
+    }
+
+    _renderWorkbenchPreview(dt) {
+      if (this.activeModal !== 'workbench' || !this.wbPreviewCtx) return;
+      const hasActiveFx =
+        this.wbPreviewRecoil > 0.02 ||
+        this.wbPreviewFlash > 0 ||
+        this.wbPreviewTargetFlash > 0 ||
+        this.wbPreviewTracers.length > 0 ||
+        this.wbPreviewCasings.length > 0;
+      if (!this.wbPreviewDirty && !hasActiveFx) return;
+      this.wbPreviewDirty = false;
+
+      const ctx = this.wbPreviewCtx;
+      const W = this.wbPreviewCanvas.width;
+      const H = this.wbPreviewCanvas.height;
+      const stats = this._getWorkbenchComputedStats(this.wbHoverPreview);
+
+      this.wbPreviewRecoil = damp(this.wbPreviewRecoil, 0, 18, dt);
+      this.wbPreviewFlash = Math.max(0, this.wbPreviewFlash - dt);
+      this.wbPreviewTargetFlash = Math.max(0, this.wbPreviewTargetFlash - dt);
+
+      const opX = 76;
+      const opY = 110;
+      const angle = Math.atan2(this.wbPreviewMouse.y - opY, this.wbPreviewMouse.x - opX);
+      const muzzleX = opX + Math.cos(angle) * stats.muzzleLen;
+      const muzzleY = opY + Math.sin(angle) * stats.muzzleLen;
+
+      const coverWall = { x: 165, y: 126, w: 12, h: 62 };
+      const segs = [
+        { x1: 165, y1: 126, x2: 177, y2: 126 },
+        { x1: 177, y1: 126, x2: 177, y2: 188 },
+        { x1: 177, y1: 188, x2: 165, y2: 188 },
+        { x1: 165, y1: 188, x2: 165, y2: 126 },
+        { x1: 0, y1: 0, x2: W, y2: 0 },
+        { x1: W, y1: 0, x2: W, y2: H },
+        { x1: W, y1: H, x2: 0, y2: H },
+        { x1: 0, y1: H, x2: 0, y2: 0 },
+      ];
+      const coneRange = Math.min(285, stats.coneRange * 0.65);
+      const poly = SC.Lighting.computeConePolygon(muzzleX, muzzleY, angle, stats.coneHalfAngle, coneRange, segs);
+
+      // Pitch-black background
+      ctx.fillStyle = '#050608';
+      ctx.fillRect(0, 0, W, H);
+
+      // Draw concrete strip, cover wall, and silhouette strictly clipped inside raycasted cone
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(poly[0].x, poly[0].y);
+      for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
+      ctx.closePath();
+      ctx.clip();
+
+      if (!this.wbConcretePattern) {
+        this.wbConcretePattern = SC.Textures.getPatternForContext(ctx, 'concrete');
+      }
+      ctx.fillStyle = this.wbConcretePattern;
+      ctx.fillRect(0, 0, W, H);
+
+      // Range floor yard lines
+      ctx.strokeStyle = 'rgba(20, 23, 27, 0.35)';
+      ctx.lineWidth = 1;
+      for (let rx = 120; rx < W; rx += 56) {
+        ctx.beginPath();
+        ctx.moveTo(rx, 24);
+        ctx.lineTo(rx, H - 24);
+        ctx.stroke();
+      }
+
+      // Silhouette target
+      ctx.save();
+      ctx.translate(262, 108);
+      ctx.fillStyle = this.wbPreviewTargetFlash > 0 ? '#d49b3a' : '#232629';
+      ctx.beginPath();
+      ctx.roundRect(-8, -14, 16, 28, 5);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, 0, 7, 0, TWO_PI);
+      ctx.fill();
+      ctx.strokeStyle = '#6b3131';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 4, 0, TWO_PI);
+      ctx.stroke();
+      ctx.restore();
+
+      // Cover wall inside light
+      ctx.fillStyle = '#1f2328';
+      ctx.fillRect(coverWall.x, coverWall.y, coverWall.w, coverWall.h);
+      ctx.fillStyle = '#5d646b';
+      ctx.fillRect(coverWall.x + 2, coverWall.y + 2, coverWall.w - 4, coverWall.h - 4);
+
+      // Beam falloff shading
+      const g = ctx.createRadialGradient(muzzleX, muzzleY, 6, muzzleX, muzzleY, coneRange);
+      g.addColorStop(0, 'rgba(255, 242, 214, 0.16)');
+      g.addColorStop(0.65, 'rgba(5, 6, 8, 0.25)');
+      g.addColorStop(1, 'rgba(5, 6, 8, 0.96)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+
+      // Operator silhouette (visible in pitch-black preview)
+      drawTacticalOperator(ctx, {
+        x: opX,
+        y: opY,
+        angle,
+        recoilOffset: this.wbPreviewRecoil,
+        weaponId: stats.weaponId,
+        loadout: stats.loadout,
+        isPlayer: true,
+        torsoColor: '#434f3f',
+        helmetColor: '#2a3037',
+      });
+
+      // Diegetic Laser preview if Green / IR Laser equipped/hovered
+      if (stats.laserColor) {
+        const hit = SC.Lighting.castRay(muzzleX, muzzleY, angle, coneRange, segs);
+        const dx = Math.cos(angle);
+        const dy = Math.sin(angle);
+        const tT = rayCircleIntersect(muzzleX, muzzleY, dx, dy, 262, 108, 13, hit.dist);
+        const lx = tT != null ? muzzleX + dx * tT : hit.x;
+        const ly = tT != null ? muzzleY + dy * tT : hit.y;
+        ctx.strokeStyle = stats.laserColor;
+        ctx.globalAlpha = 0.45;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(muzzleX, muzzleY);
+        ctx.lineTo(lx, ly);
+        ctx.stroke();
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = stats.laserColor;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 2.3, 0, TWO_PI);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+
+      // Preview muzzle flash
+      if (this.wbPreviewFlash > 0) {
+        const fr = 16 * stats.flashScale;
+        const fg = ctx.createRadialGradient(muzzleX, muzzleY, 1, muzzleX, muzzleY, fr);
+        fg.addColorStop(0, '#fffae0');
+        fg.addColorStop(0.5, 'rgba(255, 174, 66, 0.7)');
+        fg.addColorStop(1, 'rgba(255, 174, 66, 0)');
+        ctx.fillStyle = fg;
+        ctx.beginPath();
+        ctx.arc(muzzleX, muzzleY, fr, 0, TWO_PI);
+        ctx.fill();
+      }
+
+      // Preview tracers
+      for (let i = this.wbPreviewTracers.length - 1; i >= 0; i--) {
+        const tr = this.wbPreviewTracers[i];
+        tr.life -= dt;
+        if (tr.life <= 0) {
+          this.wbPreviewTracers.splice(i, 1);
+          continue;
+        }
+        ctx.strokeStyle = `rgba(255, 240, 190, ${tr.life / 0.09})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(tr.x1, tr.y1);
+        ctx.lineTo(tr.x2, tr.y2);
+        ctx.stroke();
+      }
+
+      // Preview ejected casings
+      for (let i = this.wbPreviewCasings.length - 1; i >= 0; i--) {
+        const c = this.wbPreviewCasings[i];
+        c.life -= dt;
+        if (c.life <= 0) {
+          this.wbPreviewCasings.splice(i, 1);
+          continue;
+        }
+        c.x += c.vx * dt;
+        c.y += c.vy * dt;
+        c.vx *= 0.9;
+        c.vy *= 0.9;
+        c.angle += dt * 6;
+        ctx.save();
+        ctx.translate(c.x, c.y);
+        ctx.rotate(c.angle);
+        ctx.fillStyle = c.isShell ? '#9b312d' : '#c6a654';
+        ctx.fillRect(-2, -0.8, 4, 1.6);
+        ctx.restore();
+      }
+    }
+
+    /* ======================================================================
+       MODE LAUNCHERS (SPEEDRUN & SWEEP)
+       ====================================================================== */
+    startSpeedrun(division) {
+      this.mode = 'speedrun';
+      this.speedrunDivision = division || 'standard';
+      const isStd = this.speedrunDivision === 'standard';
+      const wId = isStd ? 'mp9s' : this.save.equippedWeapon;
+
+      this.weaponStats = SC.Armory.computeWeaponStats(
+        wId,
+        this.save.weaponLoadouts[wId],
+        this.save.weaponUpgrades[wId],
+        this.save.settings,
+        { standardIssue: isStd }
+      );
+
+      this.level = SC.Levels.buildSpeedrunLevel();
+      this._initPlayerForLevel(100);
+      this.decals = SC.Textures.createDecalSystem(300);
+      this.tracers = [];
+      this.particles = [];
+      this.flashes = [];
+      this.transition = null;
+      this.dom.screenTransition.classList.remove('visible');
+
+      this.srStarted = false;
+      this.srTimer = 0;
+      this.srShotsFired = 0;
+      this.srShotsHit = 0;
+      this.srCivHits = 0;
+      this.srVisitedSectors = new Set(['SR-S1']);
+      this.srCurrentSplits = [];
+      this.srLastSplitDelta = null;
+      this.srGhostRecord = [];
+      this.srGhostSampleAcc = 0;
+
+      this.activeModal = null;
+      delete document.body.dataset.modal;
+      this.dom.screenSpeedrun.classList.add('hidden');
+      this.dom.screenWorkbench.classList.add('hidden');
+      this.dom.screenSettings.classList.add('hidden');
+      this.dom.hudBottomRight.classList.toggle('hidden', this.save.settings.hudMode === 'diegetic');
+
+      this._showToast('SPEEDRUN READY — MOVE OR FIRE TO START TIMER', 'normal');
+      this._setState('playing');
+    }
+
+    startSweep() {
+      this.mode = 'sweep';
+      const wId = this.save.equippedWeapon;
+      this.weaponStats = SC.Armory.computeWeaponStats(
+        wId,
+        this.save.weaponLoadouts[wId],
+        this.save.weaponUpgrades[wId],
+        this.save.settings,
+        { standardIssue: false }
+      );
+
+      this.sweepRun = {
+        floorNumber: 1,
+        storiesCleared: 0,
+        sectorsCleared: 0,
+        hostilesNeutralized: 0,
+        cleanBreaches: 0,
+        headshots: 0,
+        civHitsRun: 0,
+        civHitsFloor: 0,
+        creditsEarned: 0,
+        creditsFined: 0,
+      };
+
+      this._loadSweepFloor(1, 100, null);
+      this.activeModal = null;
+      delete document.body.dataset.modal;
+      this.dom.screenSpeedrun.classList.add('hidden');
+      this.dom.screenWorkbench.classList.add('hidden');
+      this.dom.screenSettings.classList.add('hidden');
+      this.dom.hudBottomRight.classList.toggle('hidden', this.save.settings.hudMode === 'diegetic');
+      this._setState('playing');
+    }
+
+    _loadSweepFloor(floorNum, carryHp, carryAmmo) {
+      this.level = SC.Levels.buildSweepFloor(floorNum);
+      this.sweepRun.floorNumber = floorNum;
+      this.sweepRun.civHitsFloor = 0;
+      this._initPlayerForLevel(carryHp != null ? carryHp : 100, carryAmmo);
+      this.decals = SC.Textures.createDecalSystem(300);
+      this.tracers = [];
+      this.particles = [];
+      this.flashes = [];
+      const modStr = this.level.modifier ? ` · ${this.level.modifier}` : '';
+      this._showToast(`FLOOR ${pad2(floorNum)} · ${this.level.layoutName}${modStr}`, 'normal');
+    }
+
+    _initPlayerForLevel(hp, carryAmmo) {
+      const sp = this.level.spawn;
+      const fullReserve = this.weaponStats.magSize * this.weaponStats.reserveMags;
+      this.player = {
+        x: sp.x,
+        y: sp.y,
+        radius: 13,
+        angle: sp.angle,
+        hp: clamp(hp, 1, 100),
+        maxHp: 100,
+        hpGhost: clamp(hp, 1, 100),
+        ammo: carryAmmo ? Math.min(this.weaponStats.magSize, carryAmmo.ammo) : this.weaponStats.magSize,
+        reserve: carryAmmo ? carryAmmo.reserve : fullReserve,
+        reloading: false,
+        reloadTimer: 0,
+        reloadTotal: 1,
+        fireCooldown: 0,
+        recoilOffset: 0,
+        strideDist: 0,
+        stridePhase: 0,
+        footstepAcc: 0,
+        flashlightOn: true,
+        capacitor: 1.0,
+        insideRoom: null,
+        bounceAlpha: 0,
+        currentSectorId: this.level.sectors[0] ? this.level.sectors[0].id : null,
+      };
+      this.leanDir = 0;
+      this.leanAmount = 0;
+      this.camera.x = sp.x;
+      this.camera.y = sp.y;
+      this.camera.zoom = 1.0;
+      this.camera.shakeTrauma = 0;
+    }
+
+    _showToast(msg, tone) {
+      this.dom.hudToast.textContent = msg;
+      this.dom.hudToast.className = 'hud-toast' + (tone && tone !== 'normal' ? ' ' + tone : '');
+      this.toastTimer = 2.6;
+    }
+
+    _toggleFlashlight() {
+      if (!this.player) return;
+      this.player.flashlightOn = !this.player.flashlightOn;
+      SC.Audio.playLightClick(this.player.flashlightOn);
+      if (!this.player.flashlightOn) {
+        // Instant cut of bounce and cone
+        this.player.bounceAlpha = 0;
+      } else {
+        // Capacitor draw + recharge pulse
+        this.player.capacitor = Math.max(0.35, this.player.capacitor - 0.35);
+      }
+    }
+
+    _startReload() {
+      const p = this.player;
+      if (!p || p.reloading) return;
+      if (p.ammo >= this.weaponStats.magSize || p.reserve <= 0) return;
+      const isDry = p.ammo === 0;
+      p.reloading = true;
+      p.reloadTotal = isDry ? this.weaponStats.dryReload : this.weaponStats.tacReload;
+      p.reloadTimer = p.reloadTotal;
+      SC.Audio.playReload(isDry);
+      this._showToast(isDry ? 'DRY RELOAD' : 'TACTICAL RELOAD', 'normal');
+    }
+
+    _isPlayerOnUnlockedLanding() {
+      if (!this.player || !this.level || !this.level.stairwellSector) return false;
+      if (!this.level.stairwellUnlocked) return false;
+      const st = this.level.stairwellSector;
+      return (
+        this.player.x >= st.x &&
+        this.player.x <= st.x + st.w &&
+        this.player.y >= st.y &&
+        this.player.y <= st.y + st.h
+      );
+    }
+
+    /**
+     * Context interaction finder (Doors, Ammo Crates, Landing Workbench Terminal).
+     */
+    _findNearestInteractable() {
+      const p = this.player;
+      if (!p || !this.level) return null;
+      let best = null;
+      let bestD = 58;
+
+      // Doors
+      for (const d of this.level.doors) {
+        const dist = Math.hypot(d.cx - p.x, d.cy - p.y);
+        if (dist < bestD) {
+          bestD = dist;
+          best = { type: 'door', target: d, x: d.cx, y: d.cy, dist };
+        }
+      }
+
+      // Ammo / Med Crates
+      for (const c of this.level.crates) {
+        if (c.used) continue;
+        const dist = Math.hypot(c.x - p.x, c.y - p.y);
+        if (dist < 48 && dist < bestD) {
+          bestD = dist;
+          best = { type: 'crate', target: c, x: c.x, y: c.y, dist };
+        }
+      }
+
+      // Stairwell Workbench Terminal (Sweep Mode)
+      if (
+        this.mode === 'sweep' &&
+        this.level.stairwellUnlocked &&
+        this.level.stairwellSector &&
+        this.level.stairwellSector.workbenchTerminal
+      ) {
+        const wb = this.level.stairwellSector.workbenchTerminal;
+        const dist = Math.hypot(wb.x - p.x, wb.y - p.y);
+        if (dist < 56 && dist < bestD) {
+          bestD = dist;
+          best = { type: 'workbench', target: wb, x: wb.x, y: wb.y, dist };
+        }
+      }
+
+      return best;
+    }
+
+    _triggerInteract(isBreach) {
+      const inter = this._findNearestInteractable();
+      if (!inter) return;
+
+      if (inter.type === 'door') {
+        const d = inter.target;
+        if (d.lockedStairwell && !this.level.stairwellUnlocked) {
+          const rem = this.level.enemies.filter((e) => e.alive).length;
+          SC.Audio.playDryFire();
+          this._showToast(`FLOOR NOT CLEAR: ${rem} HOSTILES REMAINING`, 'danger');
+          return;
+        }
+        if (d.breachOnly && !d.breached && !isBreach) {
+          SC.Audio.playDryFire();
+          this._showToast('SECURITY DOOR — HOLD [F] OR [SHIFT+F] TO BREACH', 'normal');
+          return;
+        }
+
+        // Determine swing direction away from player
+        const toDoorX = d.cx - this.player.x;
+        const toDoorY = d.cy - this.player.y;
+        const doorDirX = Math.cos(d.baseAngle);
+        const doorDirY = Math.sin(d.baseAngle);
+        const cross = doorDirX * toDoorY - doorDirY * toDoorX;
+        const swingSign = cross >= 0 ? 1 : -1;
+
+        if (isBreach && !d.isOpen) {
+          this._breachDoor(d, swingSign);
+        } else {
+          d.isOpen = !d.isOpen;
+          d.targetAngle = d.isOpen ? swingSign * (Math.PI * 0.56) : 0;
+          SC.Audio.playDoorQuiet();
+        }
+      } else if (inter.type === 'crate') {
+        const c = inter.target;
+        c.used = true;
+        const addAmmo = this.weaponStats.magSize * 2;
+        this.player.reserve += addAmmo;
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + 30);
+        SC.Audio.playReload(false);
+        let msg = `RESTOCKED +${addAmmo} RDS · +30 HP`;
+        if (c.bonusCredits > 0 && this.sweepRun) {
+          this.sweepRun.creditsEarned += c.bonusCredits;
+          this.save.credits += c.bonusCredits;
+          SC.Armory.writeSave(this.save);
+          msg += ` · +${c.bonusCredits} SC VAULT`;
+        }
+        this._showToast(msg, 'success');
+      } else if (inter.type === 'workbench') {
+        SC.Audio.playUiClick(true);
+        this._openModal('workbench', 'playing');
+      }
+    }
+
+    _breachDoor(door, swingSign) {
+      door.isOpen = true;
+      door.breached = true;
+      door.targetAngle = swingSign * (Math.PI * 0.72);
+      SC.Audio.playDoorBreach();
+      this.camera.shakeTrauma = Math.min(1, this.camera.shakeTrauma + 0.42);
+
+      const breachDir = Math.atan2(door.cy - this.player.y, door.cx - this.player.x);
+      SC.Textures.stampWoodSplinters(this.decals, door.cx, door.cy, breachDir, 12);
+      this._spawnParticles(door.cx, door.cy, breachDir, 14, '#7d6246', 140, 0.35);
+
+      // Loud breach alerts nearby hostiles
+      this._alertEnemiesByNoise(door.cx, door.cy, 440);
+
+      // Stun any hostile standing directly behind the breached door (~1.8s)
+      let stunnedAny = false;
+      for (const e of this.level.enemies) {
+        if (!e.alive) continue;
+        const dist = Math.hypot(e.x - door.cx, e.y - door.cy);
+        if (dist <= 78) {
+          e.state = 'STUNNED';
+          e.stunTimer = 1.85;
+          e.wasStunned = true;
+          e.telegraphTimer = 0;
+          stunnedAny = true;
+        }
+      }
+      if (stunnedAny) {
+        this._showToast('HOSTILE STUNNED BY BREACH', 'success');
+      }
+    }
+
+    _alertEnemiesByNoise(nx, ny, radius) {
+      if (!this.level) return;
+      for (const e of this.level.enemies) {
+        if (!e.alive || e.state === 'STUNNED' || e.state === 'ENGAGE') continue;
+        const d = Math.hypot(e.x - nx, e.y - ny);
+        if (d <= radius) {
+          e.state = 'ALERT';
+          e.alertTarget = { x: nx, y: ny, timer: 4.5 };
+        }
+      }
+    }
+
+    _spawnParticles(x, y, baseAngle, count, color, speed, life) {
+      for (let i = 0; i < count; i++) {
+        if (this.particles.length > 180) this.particles.shift();
+        const a = baseAngle + (Math.random() - 0.5) * 1.4;
+        const spd = speed * (0.35 + Math.random() * 0.75);
+        this.particles.push({
+          x,
+          y,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd,
+          r: 1.3 + Math.random() * 1.8,
+          color,
+          life: life * (0.6 + Math.random() * 0.5),
+          maxLife: life,
+        });
+      }
+    }
+
+    /* ======================================================================
+       BALLISTICS & WEAPON FIRING
+       ====================================================================== */
+    _computePlayerMuzzleOrigin() {
+      const p = this.player;
+      const perpX = -Math.sin(p.angle);
+      const perpY = Math.cos(p.angle);
+      const leanDist = this.leanAmount * 18; // ~16-20px lateral shift around doorframe
+      const torsoX = p.x + perpX * leanDist;
+      const torsoY = p.y + perpY * leanDist;
+      const muzzleX = torsoX + Math.cos(p.angle) * this.weaponStats.muzzleLen;
+      const muzzleY = torsoY + Math.sin(p.angle) * this.weaponStats.muzzleLen;
+      return { leanOffsetX: perpX * leanDist, leanOffsetY: perpY * leanDist, torsoX, torsoY, muzzleX, muzzleY };
+    }
+
+    _firePlayerWeapon(opaqueSegments) {
+      const p = this.player;
+      const ws = this.weaponStats;
+      if (p.reloading || p.fireCooldown > 0) return;
+      if (p.ammo <= 0) {
+        if (this.mouseJustPressed) {
+          SC.Audio.playDryFire();
+          this._startReload();
+        }
+        return;
+      }
+
+      if (this.mode === 'speedrun' && !this.srStarted) {
+        this.srStarted = true;
+      }
+
+      p.ammo--;
+      p.fireCooldown = 1 / ws.fireRate;
+      p.recoilOffset = Math.min(7.5, p.recoilOffset + ws.recoilKick);
+      this.camera.shakeTrauma = Math.min(1, this.camera.shakeTrauma + ws.recoilKick * 0.085);
+
+      const origin = this._computePlayerMuzzleOrigin();
+      SC.Audio.playWeaponShot(ws.weaponId, ws.suppressed, p.insideRoom !== null, 1.0);
+
+      // Brief ~0.08s 360-degree muzzle flash polygon (shrunk by Flash Hider / Suppressor)
+      const flashRadius = 115 * ws.flashScale;
+      this.flashes.push({
+        x: origin.muzzleX,
+        y: origin.muzzleY,
+        radius: flashRadius,
+        alpha: 0.72 * ws.flashScale,
+        life: 0.085,
+        maxLife: 0.085,
+        poly: SC.Lighting.computeOmniPolygon(origin.muzzleX, origin.muzzleY, flashRadius, opaqueSegments),
+      });
+
+      // Eject brass casing / shotgun shell onto persistent floor decals
+      const ejectAng = p.angle + Math.PI * 0.5 + (Math.random() - 0.5) * 0.45;
+      const ejectDist = 14 + Math.random() * 14;
+      SC.Textures.stampCasing(
+        this.decals,
+        origin.torsoX + Math.cos(ejectAng) * ejectDist,
+        origin.torsoY + Math.sin(ejectAng) * ejectDist,
+        Math.random() * TWO_PI,
+        ws.weaponId === 'm1014'
+      );
+
+      // Sound aggro radius alerts roamers/hostiles
+      this._alertEnemiesByNoise(origin.torsoX, origin.torsoY, ws.noise);
+
+      let anyHit = false;
+      this.srShotsFired++;
+
+      for (let pellet = 0; pellet < ws.pellets; pellet++) {
+        const shotAngle = p.angle + (Math.random() - 0.5) * ws.spread;
+        const dx = Math.cos(shotAngle);
+        const dy = Math.sin(shotAngle);
+        const wallHit = SC.Lighting.castRay(origin.muzzleX, origin.muzzleY, shotAngle, ws.range, opaqueSegments);
+        let bestT = wallHit.dist;
+        let hitKind = wallHit.hit ? 'wall' : 'none';
+        let hitTarget = null;
+        let isHeadshot = false;
+
+        // Check M1014 Breacher instant door-breach knock-open bonus
+        if (ws.breachBonus && wallHit.segment && wallHit.segment.kind === 'door' && wallHit.dist < 110) {
+          const d = wallHit.segment.doorRef;
+          if (d && !d.isOpen && (!d.lockedStairwell || this.level.stairwellUnlocked)) {
+            this._breachDoor(d, 1);
+          }
+        }
+
+        // Check Hostiles
+        for (const e of this.level.enemies) {
+          if (!e.alive) continue;
+          const bodyR = e.heavy ? 16 : 13.5;
+          const t = rayCircleIntersect(origin.muzzleX, origin.muzzleY, dx, dy, e.x, e.y, bodyR, bestT);
+          if (t !== null && t < bestT) {
+            bestT = t;
+            hitKind = 'enemy';
+            hitTarget = e;
+            // Precision Headshot Rule: impact within ~7px radius of helmet center
+            const hx = origin.muzzleX + dx * t;
+            const hy = origin.muzzleY + dy * t;
+            const perpDist = Math.abs((e.x - origin.muzzleX) * dy - (e.y - origin.muzzleY) * dx);
+            isHeadshot = perpDist <= 7.0 || Math.hypot(hx - e.x, hy - e.y) <= 7.5;
+          }
+        }
+
+        // Check No-Shoot Civilians
+        for (const c of this.level.civilians) {
+          if (!c.alive) continue;
+          const t = rayCircleIntersect(origin.muzzleX, origin.muzzleY, dx, dy, c.x, c.y, 12.5, bestT);
+          if (t !== null && t < bestT) {
+            bestT = t;
+            hitKind = 'civilian';
+            hitTarget = c;
+          }
+        }
+
+        const endX = origin.muzzleX + dx * bestT;
+        const endY = origin.muzzleY + dy * bestT;
+        this.tracers.push({ x1: origin.muzzleX, y1: origin.muzzleY, x2: endX, y2: endY, life: 0.06, isEnemy: false });
+
+        if (hitKind === 'wall') {
+          SC.Textures.stampBulletMark(this.decals, endX, endY, shotAngle);
+          this._spawnParticles(endX, endY, shotAngle + Math.PI, 4, '#a6adb4', 95, 0.22);
+        } else if (hitKind === 'enemy' && hitTarget) {
+          anyHit = true;
+          this._applyDamageToEnemy(hitTarget, ws.damage, ws.armorPen, isHeadshot, shotAngle);
+        } else if (hitKind === 'civilian' && hitTarget) {
+          this._handleCivilianHit(hitTarget, shotAngle);
+        }
+      }
+
+      if (anyHit) this.srShotsHit++;
+    }
+
+    _applyDamageToEnemy(e, rawDamage, armorPen, isHeadshot, shotAngle) {
+      let dmg = rawDamage;
+      let feedback = 'normal';
+
+      if (isHeadshot) {
+        // Headshots bypass light armor cleanly & reward tight angles
+        dmg = rawDamage * 2.15;
+        feedback = 'headshot';
+      } else if (e.armor > 0) {
+        const absorb = e.armor === 2 ? 0.52 : 0.36;
+        dmg = rawDamage * (1 - absorb * (1 - armorPen));
+        feedback = 'armor';
+      }
+
+      e.hp -= dmg;
+      e.hitFlash = 0.065;
+      if (e.state !== 'STUNNED') {
+        e.state = 'ENGAGE';
+        e.alertTarget = { x: this.player.x, y: this.player.y, timer: 4.0 };
+      }
+
+      this.hitMarkerTimer = 0.14;
+      this.hitMarkerKind = feedback;
+      SC.Audio.playHitMarker(feedback);
+      this._spawnParticles(e.x, e.y, shotAngle, 6, '#7a2b2b', 110, 0.24);
+      SC.Textures.stampBloodMark(this.decals, e.x, e.y, shotAngle);
+
+      if (e.hp <= 0 && e.alive) {
+        e.alive = false;
+        e.koTimer = 0.4;
+        this.hitstopTimer = 0.032; // subtle tactile kill hitstop
+
+        if (this.mode === 'sweep' && this.sweepRun) {
+          const isCleanBreach = e.wasStunned && e.stunTimer > 0;
+          const mult = this.level.difficulty.scMult;
+          let reward = Math.round((e.heavy ? 55 : 28) * mult);
+          if (isHeadshot) {
+            reward += Math.round(10 * mult);
+            this.sweepRun.headshots++;
+          }
+          if (isCleanBreach) {
+            reward += Math.round(25 * mult);
+            this.sweepRun.cleanBreaches++;
+            this._showToast(`CLEAN BREACH +${reward} SC`, 'success');
+          }
+          this.sweepRun.hostilesNeutralized++;
+          this.sweepRun.creditsEarned += reward;
+          this.save.credits += reward;
+          this.save.sweepStats.totalHostiles++;
+          if (isCleanBreach) this.save.sweepStats.totalCleanBreaches++;
+
+          this._checkSweepSectorAndFloorClear(e.sectorId);
+          SC.Armory.writeSave(this.save);
+        }
+      }
+    }
+
+    _checkSweepSectorAndFloorClear(sectorId) {
+      if (!this.level || this.mode !== 'sweep') return;
+
+      // Check if that sector now has 0 living hostiles
+      const sec = this.level.sectors.find((s) => s.id === sectorId);
+      if (sec && !sec.cleared) {
+        const leftInSec = this.level.enemies.some((e) => e.alive && e.sectorId === sectorId);
+        if (!leftInSec) {
+          sec.cleared = true;
+          const secBonus = Math.round(20 * this.level.difficulty.scMult);
+          this.sweepRun.sectorsCleared++;
+          this.sweepRun.creditsEarned += secBonus;
+          this.save.credits += secBonus;
+          this.save.sweepStats.totalSectors++;
+          this._showToast(`SECTOR CLEAR: ${sec.id} (+${secBonus} SC)`, 'success');
+        }
+      }
+
+      // Check if entire floor is now clear -> unlock stairwell
+      const remaining = this.level.enemies.filter((e) => e.alive).length;
+      if (remaining === 0 && !this.level.stairwellUnlocked) {
+        this.level.stairwellUnlocked = true;
+        SC.Audio.playStairwellUnlock();
+
+        const mult = this.level.difficulty.scMult;
+        const floorBonus = Math.round(65 * mult);
+        const cleanBonus = this.sweepRun.civHitsFloor === 0 ? Math.round(45 * mult) : 0;
+        const totalBonus = floorBonus + cleanBonus;
+
+        this.sweepRun.storiesCleared++;
+        this.sweepRun.creditsEarned += totalBonus;
+        this.save.credits += totalBonus;
+        this.save.sweepStats.totalStories++;
+        if (this.sweepRun.floorNumber > this.save.sweepStats.bestStory) {
+          this.save.sweepStats.bestStory = this.sweepRun.floorNumber;
+        }
+        if (this.sweepRun.storiesCleared > this.save.sweepStats.bestStreak) {
+          this.save.sweepStats.bestStreak = this.sweepRun.storiesCleared;
+        }
+
+        const bonusText = cleanBonus > 0 ? ` · CLEAN SWEEP +${totalBonus} SC` : ` · +${floorBonus} SC`;
+        this._showToast(`FLOOR CLEAR — STAIRWELL UNLOCKED${bonusText}`, 'success');
+      }
+    }
+
+    _handleCivilianHit(civ, shotAngle) {
+      civ.hit = true;
+      civ.alive = false;
+      SC.Audio.playCivilianPenalty();
+      SC.Textures.stampBloodMark(this.decals, civ.x, civ.y, shotAngle);
+
+      if (this.mode === 'speedrun') {
+        this.srCivHits++;
+        this._showToast('NO-SHOOT CIVILIAN HIT (+5.00s PENALTY)', 'danger');
+      } else if (this.sweepRun) {
+        this.sweepRun.civHitsRun++;
+        this.sweepRun.civHitsFloor++;
+        const fine = 100;
+        this.sweepRun.creditsFined += fine;
+        this.save.credits = Math.max(0, this.save.credits - fine);
+        SC.Armory.writeSave(this.save);
+        this._showToast(`CIVILIAN CASUALTY (${this.sweepRun.civHitsRun}/3) · -${fine} SC`, 'danger');
+        if (this.sweepRun.civHitsRun >= 3) {
+          this._finishSweepRun('compromised');
+        }
+      }
+    }
+
+    /* ======================================================================
+       ENEMY AI STATE MACHINE
+       IDLE -> PATROL -> ALERT -> TELEGRAPH -> ENGAGE / STUNNED
+       ====================================================================== */
+    _updateEnemies(dt, opaqueSegments) {
+      const p = this.player;
+      const aiDiff = this.save.settings.aiDifficulty;
+      const baseTelegraph = aiDiff === 'trainee' ? 0.62 : aiDiff === 'tier1' ? 0.28 : 0.44;
+      const reactionScale = this.level.difficulty ? this.level.difficulty.reactionScale : 1.0;
+      const modReaction = this.level.modifier === 'HIGH-ALERT' ? 0.78 : 1.0;
+      const telegraphDuration = clamp(baseTelegraph * reactionScale * modReaction, 0.22, 0.72);
+
+      // Crowd attack token pool (max 3 simultaneous firing hostiles so engagements stay fair)
+      let activeShooters = 0;
+
+      for (const e of this.level.enemies) {
+        if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
+        if (!e.alive) {
+          if (e.koTimer > 0) e.koTimer = Math.max(0, e.koTimer - dt);
+          continue;
+        }
+
+        // STUNNED state (caught behind breached door)
+        if (e.state === 'STUNNED') {
+          e.stunTimer -= dt;
+          if (e.stunTimer <= 0) {
+            e.state = 'ALERT';
+            e.alertTarget = { x: p.x, y: p.y, timer: 3.0 };
+          }
+          continue;
+        }
+
+        const dx = p.x - e.x;
+        const dy = p.y - e.y;
+        const distToPlayer = Math.hypot(dx, dy);
+        const angleToPlayer = Math.atan2(dy, dx);
+        const angleDiff = Math.abs(SC.Lighting.normalizeAngle(angleToPlayer - e.angle));
+
+        // Detection range shrinks dramatically when player toggles flashlight OFF!
+        const detectRange = p.flashlightOn ? 380 : 125;
+        const fovHalf = p.flashlightOn ? 1.12 : 0.72;
+        const canSee =
+          distToPlayer <= detectRange &&
+          (angleDiff <= fovHalf || distToPlayer < 75) &&
+          SC.Lighting.hasLineOfSight(e.x, e.y, p.x, p.y, opaqueSegments);
+
+        if (canSee) {
+          e.angle = lerpAngle(e.angle, angleToPlayer, clamp(dt * 8.5, 0, 1));
+          if (e.state !== 'TELEGRAPH' && e.state !== 'ENGAGE') {
+            e.state = 'TELEGRAPH';
+            e.telegraphTimer = telegraphDuration;
+            e.fireCooldown = 0.08;
+          }
+        } else if (e.state === 'TELEGRAPH' || e.state === 'ENGAGE') {
+          e.state = 'ALERT';
+          e.alertTarget = { x: p.x, y: p.y, timer: 4.0 };
+          e.telegraphTimer = 0;
+        }
+
+        if (e.state === 'TELEGRAPH') {
+          e.telegraphTimer -= dt;
+          if (e.telegraphTimer <= 0) {
+            e.state = 'ENGAGE';
+            e.burstLeft = e.weapon === 'm1014' ? 1 : 3;
+          }
+        } else if (e.state === 'ENGAGE') {
+          e.fireCooldown -= dt;
+          if (e.fireCooldown <= 0 && activeShooters < 3) {
+            activeShooters++;
+            this._fireEnemyWeapon(e, opaqueSegments);
+            e.burstLeft--;
+            if (e.burstLeft <= 0) {
+              e.fireCooldown = e.weapon === 'm1014' ? 0.95 : 0.65;
+              e.burstLeft = e.weapon === 'm1014' ? 1 : 3;
+            } else {
+              e.fireCooldown = 0.14;
+            }
+          }
+        } else if (e.state === 'ALERT' && e.alertTarget) {
+          const tx = e.alertTarget.x;
+          const ty = e.alertTarget.y;
+          const distT = Math.hypot(tx - e.x, ty - e.y);
+          const angT = Math.atan2(ty - e.y, tx - e.x);
+          e.angle = lerpAngle(e.angle, angT, clamp(dt * 5.2, 0, 1));
+
+          // Roamers actively advance toward noise; static guards pivot and creep slightly
+          const moveSpd = e.isRoamer ? 92 : 28;
+          if (distT > 40) {
+            e.x += Math.cos(angT) * moveSpd * dt;
+            e.y += Math.sin(angT) * moveSpd * dt;
+            this._collideEntityWithWorld(e, e.heavy ? 15 : 13);
+          }
+
+          e.alertTarget.timer -= dt;
+          if (e.alertTarget.timer <= 0) {
+            e.alertTarget = null;
+            e.state = e.isRoamer ? 'PATROL' : 'IDLE';
+          }
+        } else if (e.state === 'PATROL' && e.waypoints && e.waypoints.length >= 2) {
+          const wp = e.waypoints[e.wpIndex % e.waypoints.length];
+          const wx = wp.x - e.x;
+          const wy = wp.y - e.y;
+          const wd = Math.hypot(wx, wy);
+          if (wd < 14) {
+            e.wpIndex = (e.wpIndex + 1) % e.waypoints.length;
+          } else {
+            const ang = Math.atan2(wy, wx);
+            e.angle = lerpAngle(e.angle, ang, clamp(dt * 4.5, 0, 1));
+            e.x += (wx / wd) * 62 * dt;
+            e.y += (wy / wd) * 62 * dt;
+            this._collideEntityWithWorld(e, 13);
+          }
+        } else if (e.state === 'IDLE') {
+          // Subtle watch angle breathing sweep
+          e.angle = lerpAngle(e.angle, e.baseAngle + Math.sin(this.elapsedTime * 0.9 + e.x * 0.02) * 0.14, clamp(dt * 2, 0, 1));
+        }
+      }
+    }
+
+    _fireEnemyWeapon(e, opaqueSegments) {
+      const p = this.player;
+      const dist = Math.hypot(p.x - e.x, p.y - e.y);
+      const distGain = clamp(1 - dist / 650, 0.15, 0.85);
+      SC.Audio.playWeaponShot(e.weapon, false, false, distGain);
+
+      const mx = e.x + Math.cos(e.angle) * 20;
+      const my = e.y + Math.sin(e.angle) * 20;
+
+      // Enemy muzzle flash briefly illuminates their immediate surroundings!
+      const fr = 95;
+      this.flashes.push({
+        x: mx,
+        y: my,
+        radius: fr,
+        alpha: 0.65,
+        life: 0.085,
+        maxLife: 0.085,
+        poly: SC.Lighting.computeOmniPolygon(mx, my, fr, opaqueSegments),
+      });
+
+      const pellets = e.weapon === 'm1014' ? 4 : 1;
+      const spread = e.weapon === 'm1014' ? 0.18 : 0.095;
+      const dmgPerPellet = e.weapon === 'm1014' ? 11 : e.weapon === 'm4a1' ? 18 : 13;
+
+      for (let i = 0; i < pellets; i++) {
+        const ang = e.angle + (Math.random() - 0.5) * spread;
+        const dx = Math.cos(ang);
+        const dy = Math.sin(ang);
+        const wallHit = SC.Lighting.castRay(mx, my, ang, 460, opaqueSegments);
+        const tPlayer = rayCircleIntersect(mx, my, dx, dy, p.x, p.y, p.radius, wallHit.dist);
+        const endDist = tPlayer != null ? tPlayer : wallHit.dist;
+        const endX = mx + dx * endDist;
+        const endY = my + dy * endDist;
+
+        this.tracers.push({ x1: mx, y1: my, x2: endX, y2: endY, life: 0.065, isEnemy: true });
+
+        if (tPlayer != null) {
+          p.hp = Math.max(0, p.hp - dmgPerPellet);
+          this.camera.shakeTrauma = Math.min(1, this.camera.shakeTrauma + 0.35);
+          SC.Audio.playPlayerHurt();
+          this._spawnParticles(p.x, p.y, ang, 6, '#8b2929', 95, 0.24);
+          if (p.hp <= 0) {
+            if (this.mode === 'speedrun') {
+              this._showToast('OPERATOR DOWN — RESTARTING KILLHOUSE', 'danger');
+              this.startSpeedrun(this.speedrunDivision);
+              return;
+            } else {
+              this._finishSweepRun('kia');
+              return;
+            }
+          }
+        } else if (wallHit.hit) {
+          SC.Textures.stampBulletMark(this.decals, endX, endY, ang);
+          this._spawnParticles(endX, endY, ang + Math.PI, 3, '#9ba3ab', 80, 0.18);
+        }
+      }
+    }
+
+    _collideEntityWithWorld(ent, radius) {
+      if (!this.level) return;
+      for (const w of this.level.walls) {
+        resolveCircleRect(ent, radius, w);
+      }
+      for (const p of this.level.props) {
+        if (!p.solid) continue;
+        resolveCircleRect(ent, radius, p);
+      }
+      for (const d of this.level.doors) {
+        if (d.breached && d.openProgress > 0.85) continue;
+        const seg = SC.Lighting.getDoorLeafSegment(d);
+        resolveCircleSegment(ent, radius, seg.x1, seg.y1, seg.x2, seg.y2);
+      }
+      ent.x = clamp(ent.x, radius + 14, this.level.width - radius - 14);
+      ent.y = clamp(ent.y, radius + 14, this.level.height - radius - 14);
+    }
+
+    /* ======================================================================
+       STAIRWELL ASCENT TRANSITION (~2.2s SEQUENCE) & RUN COMPLETION
+       ====================================================================== */
+    _startStairwellTransition() {
+      const nextFloor = this.sweepRun.floorNumber + 1;
+      const nextLevel = SC.Levels.buildSweepFloor(nextFloor);
+
+      this.transition = {
+        elapsed: 0,
+        duration: 2.2,
+        fromFloor: this.sweepRun.floorNumber,
+        toFloor: nextFloor,
+        nextLevel,
+        swapped: false,
+        stepCount: 0,
+      };
+      this.state = 'transition';
+      this.keys.clear();
+      this.mouseDown = false;
+
+      // Populate Stencil Floor Card
+      const diff = nextLevel.difficulty;
+      this.dom.transFloorLine.textContent = `FLOOR ${pad2(this.transition.fromFloor)} → FLOOR ${pad2(nextFloor)}`;
+      this.dom.transLayoutLine.textContent = nextLevel.modifier
+        ? `${nextLevel.layoutName} · ${nextLevel.modifier}`
+        : `${nextLevel.layoutName} LAYOUT`;
+
+      this.dom.transPips.innerHTML = '';
+      for (let i = 1; i <= 5; i++) {
+        const pip = document.createElement('span');
+        pip.className = 'trans-pip' + (i <= diff.pips ? ' lit' : '');
+        pip.style.setProperty('--pip-color', diff.color);
+        this.dom.transPips.appendChild(pip);
+      }
+      this.dom.transTierLabel.textContent = `[${diff.tier}]`;
+      this.dom.transTierLabel.style.color = diff.color;
+
+      const roamerLabel = nextLevel.roamerCount > 0 ? 'ROAMERS ACTIVE' : 'STATIC HOSTILES';
+      this.dom.transPreviewLine.textContent = `${nextLevel.sectors.length} SECTORS · ${roamerLabel} · ${diff.scMult.toFixed(2)}x SC`;
+      this.dom.transSkipHint.classList.add('hidden');
+    }
+
+    _updateStairwellTransition(dt) {
+      const tr = this.transition;
+      if (!tr) return;
+      tr.elapsed += dt;
+
+      // Play rhythmic muffled concrete stair steps during ascent
+      const desiredSteps = Math.floor(tr.elapsed / 0.36);
+      if (desiredSteps > tr.stepCount && tr.stepCount < 4) {
+        tr.stepCount++;
+        SC.Audio.playStairClimbStep(tr.stepCount);
+      }
+
+      if (tr.elapsed < 0.45) {
+        // Phase 1 (0.00s - 0.45s): Commit & Zoom 1.0x -> 1.12x
+        this.camera.zoom = lerp(1.0, 1.12, tr.elapsed / 0.45);
+      } else if (tr.elapsed < 1.75) {
+        // Phase 2 (0.45s - 1.75s): Pitch-black Stencil Floor Card
+        this.dom.screenTransition.classList.add('visible');
+        if (tr.elapsed >= 0.6) {
+          this.dom.transSkipHint.classList.remove('hidden');
+        }
+        if (tr.elapsed >= 0.9 && !tr.swapped) {
+          this._commitNextSweepFloor(tr.nextLevel);
+          tr.swapped = true;
+        }
+      } else if (tr.elapsed < tr.duration) {
+        // Phase 3 (1.75s - 2.20s): Emerge on next floor, zoom 1.12x -> 1.0x
+        if (!tr.swapped) {
+          this._commitNextSweepFloor(tr.nextLevel);
+          tr.swapped = true;
+        }
+        this.dom.screenTransition.classList.remove('visible');
+        const t = (tr.elapsed - 1.75) / (tr.duration - 1.75);
+        this.camera.zoom = lerp(1.12, 1.0, clamp(t, 0, 1));
+      } else {
+        this._finishStairwellTransition();
+      }
+    }
+
+    _commitNextSweepFloor(nextLevel) {
+      const carryHp = Math.min(100, this.player.hp + 15); // minor landing breather patch
+      const carryAmmo = { ammo: this.player.ammo, reserve: this.player.reserve + this.weaponStats.magSize };
+      this.level = nextLevel;
+      this.sweepRun.floorNumber = nextLevel.floorNumber;
+      this.sweepRun.civHitsFloor = 0;
+      this._initPlayerForLevel(carryHp, carryAmmo);
+      this.decals = SC.Textures.createDecalSystem(300);
+      this.tracers = [];
+      this.particles = [];
+      this.flashes = [];
+    }
+
+    _finishStairwellTransition() {
+      if (this.transition && !this.transition.swapped) {
+        this._commitNextSweepFloor(this.transition.nextLevel);
+      }
+      this.transition = null;
+      this.camera.zoom = 1.0;
+      this.dom.screenTransition.classList.remove('visible');
+      this._setState('playing');
+      const modStr = this.level.modifier ? ` · ${this.level.modifier}` : '';
+      this._showToast(`FLOOR ${pad2(this.level.floorNumber)} ACTIVE${modStr}`, 'normal');
+    }
+
+    _finishSpeedrun() {
+      const missedHostiles = this.level.enemies.filter((e) => e.alive).length;
+      const penalty = missedHostiles * 2.0 + this.srCivHits * 5.0;
+      const rawTime = this.srTimer;
+      const finalTime = rawTime + penalty;
+      const accuracy = this.srShotsFired > 0 ? Math.round((this.srShotsHit / this.srShotsFired) * 100) : 100;
+
+      const div = this.speedrunDivision;
+      const rec = this.save.speedrun[div];
+      const isNewPb = rec.bestTime === null || finalTime < rec.bestTime;
+
+      if (isNewPb) {
+        rec.bestTime = Number(finalTime.toFixed(3));
+        rec.bestSplits = this.srCurrentSplits.slice();
+        rec.ghost = this.srGhostRecord.slice();
+      }
+
+      rec.leaderboard.push({
+        finalTime: Number(finalTime.toFixed(3)),
+        rawTime: Number(rawTime.toFixed(3)),
+        penalty: Number(penalty.toFixed(2)),
+        accuracy,
+        weapon: this.weaponStats.name,
+      });
+      rec.leaderboard.sort((a, b) => a.finalTime - b.finalTime);
+      rec.leaderboard = rec.leaderboard.slice(0, 10);
+
+      // Award small SC bonus for clean speedrun completion
+      const scGain = Math.max(15, 65 - missedHostiles * 10 - this.srCivHits * 20);
+      this.save.credits += scGain;
+      SC.Armory.writeSave(this.save);
+      SC.Audio.playStairwellUnlock();
+
+      this.dom.debriefTitle.textContent = isNewPb ? 'NEW PERSONAL BEST' : 'KILLHOUSE COMPLETE';
+      this.dom.debriefSubtitle.textContent = `${div.toUpperCase()} DIVISION · ${this.weaponStats.name}`;
+      this.dom.debriefBadge.textContent = `+${scGain} SC`;
+      this.dom.btnDebriefWb.classList.remove('hidden');
+
+      this.dom.debriefMetrics.innerHTML =
+        `<div class="metric-cell"><div class="metric-label">FINAL TIME</div><div class="metric-value">${formatTime(finalTime)}</div></div>` +
+        `<div class="metric-cell"><div class="metric-label">RAW / PENALTY</div><div class="metric-value">${formatTime(rawTime)} <span style="font-size:12px;color:${penalty > 0 ? '#b84444' : '#6ba85a'}">+${penalty.toFixed(2)}s</span></div></div>` +
+        `<div class="metric-cell"><div class="metric-label">HOSTILES MISSED</div><div class="metric-value">${missedHostiles}</div></div>` +
+        `<div class="metric-cell"><div class="metric-label">ACCURACY / CIV HITS</div><div class="metric-value">${accuracy}% · ${this.srCivHits} CIV</div></div>`;
+
+      this.dom.debriefSplits.classList.remove('hidden');
+      this.dom.debriefSplits.innerHTML = '<div class="wb-section-label">SECTOR SPLITS</div>';
+      for (const sp of this.srCurrentSplits) {
+        const dStr =
+          sp.delta != null
+            ? `<span style="color:${sp.delta <= 0 ? '#6ba85a' : '#b84444'}">${sp.delta <= 0 ? '' : '+'}${sp.delta.toFixed(2)}s</span>`
+            : '<span style="color:#646e78">--</span>';
+        const row = document.createElement('div');
+        row.className = 'split-row';
+        row.innerHTML = `<span>${sp.sectorId}</span><span>${formatTime(sp.time)} · ${dStr}</span>`;
+        this.dom.debriefSplits.appendChild(row);
+      }
+
+      this._setState('gameover');
+    }
+
+    _finishSweepRun(outcome) {
+      const run = this.sweepRun || {
+        floorNumber: 1,
+        storiesCleared: 0,
+        sectorsCleared: 0,
+        hostilesNeutralized: 0,
+        cleanBreaches: 0,
+        civHitsRun: 0,
+        creditsEarned: 0,
+        creditsFined: 0,
+      };
+
+      if (outcome === 'extracted') {
+        const extractBonus = Math.round(40 * run.storiesCleared);
+        run.creditsEarned += extractBonus;
+        this.save.credits += extractBonus;
+        SC.Audio.playStairwellUnlock();
+        this.dom.debriefTitle.textContent = 'EXTRACTION CONFIRMED';
+        this.dom.debriefSubtitle.textContent = `EXFILTRATED AFTER FLOOR ${pad2(run.floorNumber)}`;
+      } else if (outcome === 'compromised') {
+        SC.Audio.playCivilianPenalty();
+        this.dom.debriefTitle.textContent = 'MISSION COMPROMISED';
+        this.dom.debriefSubtitle.textContent = 'EXCESSIVE CIVILIAN CASUALTIES — OPERATION TERMINATED';
+      } else {
+        SC.Audio.playPlayerHurt();
+        this.dom.debriefTitle.textContent = 'OPERATOR DOWN';
+        this.dom.debriefSubtitle.textContent = `KIA ON FLOOR ${pad2(run.floorNumber)} · ${this.level.difficulty.tier}`;
+      }
+
+      SC.Armory.writeSave(this.save);
+      const netSc = run.creditsEarned - run.creditsFined;
+      this.dom.debriefBadge.textContent = `${netSc >= 0 ? '+' : ''}${netSc} SC`;
+      this.dom.btnDebriefWb.classList.remove('hidden');
+
+      this.dom.debriefMetrics.innerHTML =
+        `<div class="metric-cell"><div class="metric-label">STORIES CLEARED</div><div class="metric-value">${run.storiesCleared}</div></div>` +
+        `<div class="metric-cell"><div class="metric-label">SECTORS CLEARED</div><div class="metric-value">${run.sectorsCleared}</div></div>` +
+        `<div class="metric-cell"><div class="metric-label">HOSTILES NEUTRALIZED</div><div class="metric-value">${run.hostilesNeutralized}</div></div>` +
+        `<div class="metric-cell"><div class="metric-label">CLEAN BREACHES</div><div class="metric-value">${run.cleanBreaches}</div></div>` +
+        `<div class="metric-cell"><div class="metric-label">CIVILIAN PENALTIES</div><div class="metric-value" style="color:${run.civHitsRun > 0 ? '#b84444' : '#6ba85a'}">${run.civHitsRun}</div></div>` +
+        `<div class="metric-cell"><div class="metric-label">WALLET BALANCE</div><div class="metric-value" style="color:#c9a24b">${this.save.credits} SC</div></div>`;
+
+      this.dom.debriefSplits.classList.add('hidden');
+      this._setState('gameover');
+    }
+
+    /* ======================================================================
+       MAIN SIMULATION UPDATE (FIXED CLAMPED DT)
+       ====================================================================== */
+    _updatePlaying(dt) {
+      const p = this.player;
+      const ws = this.weaponStats;
+      if (!p || !this.level) return;
+
+      this.elapsedTime += dt;
+
+      // Hitstop freeze keeps visual flashes/camera shake ticking while sim pauses briefly
+      if (this.hitstopTimer > 0) {
+        this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+        this._updateCameraAndFX(dt);
+        return;
+      }
+
+      // 1. Movement & Low-Ready Sprint
+      let mx = 0;
+      let my = 0;
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) my -= 1;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) my += 1;
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mx -= 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) mx += 1;
+
+      const moving = mx !== 0 || my !== 0;
+      if (moving && this.mode === 'speedrun' && !this.srStarted) {
+        this.srStarted = true;
+      }
+
+      const sprinting = moving && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'));
+      const baseSpeed = 148 * ws.moveMult * (sprinting ? 1.35 : 1.0);
+      if (moving) {
+        const inv = 1 / Math.hypot(mx, my);
+        const stepX = mx * inv * baseSpeed * dt;
+        const stepY = my * inv * baseSpeed * dt;
+        p.x += stepX;
+        p.y += stepY;
+        const stepDist = Math.hypot(stepX, stepY);
+        p.strideDist += stepDist;
+        p.stridePhase += stepDist * 0.14;
+        p.footstepAcc += stepDist;
+        const footInterval = sprinting ? 42 : 52;
+        if (p.footstepAcc >= footInterval) {
+          p.footstepAcc = 0;
+          SC.Audio.playFootstep(sprinting);
+          if (sprinting) this._alertEnemiesByNoise(p.x, p.y, 145);
+        }
+      }
+
+      // 2. Smooth Q/E Tactical Lean (Hold or Toggle)
+      if (this.save.settings.leanMode === 'hold') {
+        const q = this.keys.has('KeyQ');
+        const e = this.keys.has('KeyE');
+        this.leanDir = q && !e ? -1 : e && !q ? 1 : 0;
+      }
+      this.leanAmount = damp(this.leanAmount, this.leanDir, ws.leanSpeed, dt);
+
+      // 3. Interact Hold Breach Detection (Hold F >= 0.28s)
+      if (this.interactHolding && !this.interactHandledThisHold) {
+        this.interactHoldTime += dt;
+        if (this.interactHoldTime >= 0.28) {
+          this.interactHandledThisHold = true;
+          this._triggerInteract(true);
+        }
+      }
+
+      // 4. Sliding Collision against walls, props, doors
+      this._collideEntityWithWorld(p, p.radius);
+
+      // 5. Update Doors smooth hinge swing
+      for (const d of this.level.doors) {
+        d.currentAngle = damp(d.currentAngle, d.targetAngle, d.breached ? 18 : 9, dt);
+        d.openProgress = clamp(Math.abs(d.currentAngle) / (Math.PI * 0.52), 0, 1);
+      }
+
+      // 6. Aim toward world cursor
+      this.mouseWorld = this._screenToWorld(this.mouseScreen.x, this.mouseScreen.y);
+      const targetAngle = Math.atan2(this.mouseWorld.y - p.y, this.mouseWorld.x - p.x);
+      p.angle = lerpAngle(p.angle, targetAngle, clamp(dt * 24, 0, 1));
+
+      // 7. Weapon Cooldown, Reload & Capacitor Recharge
+      if (p.fireCooldown > 0) p.fireCooldown = Math.max(0, p.fireCooldown - dt);
+      p.recoilOffset = damp(p.recoilOffset, 0, 18, dt);
+      p.hpGhost = damp(p.hpGhost, p.hp, 4.5, dt);
+      if (p.flashlightOn && p.capacitor < 1) {
+        p.capacitor = Math.min(1, p.capacitor + ws.capacitorRecharge * dt);
+      }
+      if (p.reloading) {
+        p.reloadTimer -= dt;
+        if (p.reloadTimer <= 0) {
+          const need = ws.magSize - p.ammo;
+          const load = Math.min(need, p.reserve);
+          p.ammo += load;
+          p.reserve -= load;
+          p.reloading = false;
+        }
+      }
+
+      // 8. Collect active opaque segments & Fire Weapon
+      const opaqueSegments = SC.Lighting.collectOpaqueSegments(this.level);
+      const wantsFire = ws.auto ? this.mouseDown : this.mouseJustPressed;
+      if (wantsFire) {
+        this._firePlayerWeapon(opaqueSegments);
+      }
+      this.mouseJustPressed = false;
+
+      // 9. CRITICAL HARDCORE INVARIANT: Interior Room Bounce checks ONLY actual body center (p.x, p.y)!
+      p.insideRoom = SC.Lighting.findBodyInsideClosedRoom(p.x, p.y, this.level.sectors, 10);
+      const bounceCeiling = SC.Lighting.computeBounceCeiling(this.save.settings, ws, this.level.modifier);
+      p.bounceAlpha = SC.Lighting.updateBounceAlpha(p.bounceAlpha, p.insideRoom, p.flashlightOn, bounceCeiling, dt);
+
+      // Update current sector badge & Speedrun split deltas
+      const curSec = SC.Lighting.findSectorAtPoint(p.x, p.y, this.level.sectors);
+      if (curSec && curSec.id !== p.currentSectorId) {
+        p.currentSectorId = curSec.id;
+        if (this.mode === 'speedrun' && this.srStarted && !this.srVisitedSectors.has(curSec.id)) {
+          this.srVisitedSectors.add(curSec.id);
+          const pbSplits = this.save.speedrun[this.speedrunDivision].bestSplits || [];
+          const matchPb = pbSplits.find((s) => s.sectorId === curSec.id);
+          const delta = matchPb ? this.srTimer - matchPb.time : null;
+          this.srCurrentSplits.push({ sectorId: curSec.id, time: Number(this.srTimer.toFixed(3)), delta });
+          this.srLastSplitDelta = delta;
+        }
+      }
+
+      // 10. Speedrun Timer & Ghost Frame Recording
+      if (this.mode === 'speedrun' && this.srStarted) {
+        this.srTimer += dt;
+        this.srGhostSampleAcc += dt;
+        if (this.srGhostSampleAcc >= 0.08) {
+          this.srGhostSampleAcc = 0;
+          this.srGhostRecord.push({
+            x: Math.round(p.x),
+            y: Math.round(p.y),
+            angle: Number(p.angle.toFixed(3)),
+            t: Number(this.srTimer.toFixed(2)),
+          });
+        }
+
+        // Check Final Exit threshold
+        const ex = this.level.exitZone;
+        if (p.x >= ex.x && p.x <= ex.x + ex.w && p.y >= ex.y && p.y <= ex.y + ex.h) {
+          this._finishSpeedrun();
+          return;
+        }
+      }
+
+      // 11. Sweep Mode Stairwell Ascent Trigger
+      if (this.mode === 'sweep' && this.level.stairwellUnlocked && this.level.exitZone) {
+        const ez = this.level.exitZone;
+        if (p.x >= ez.x && p.x <= ez.x + ez.w && p.y >= ez.y && p.y <= ez.y + ez.h) {
+          this._startStairwellTransition();
+          return;
+        }
+      }
+
+      // 12. Update Enemy AI
+      this._updateEnemies(dt, opaqueSegments);
+
+      // 13. Low-HP heartbeat audio & Camera / FX / HUD
+      SC.Audio.updateLowHealthHeartbeat(dt, p.hp, p.maxHp, this.state === 'playing');
+      this._updateCameraAndFX(dt);
+      this._updateHud(curSec);
+    }
+
+    _updateCameraAndFX(dt) {
+      const p = this.player;
+      if (p) {
+        const lookAheadX = clamp((this.mouseWorld.x - p.x) * 0.14, -70, 70);
+        const lookAheadY = clamp((this.mouseWorld.y - p.y) * 0.14, -55, 55);
+        const leanPanX = -Math.sin(p.angle) * this.leanAmount * 26;
+        const leanPanY = Math.cos(p.angle) * this.leanAmount * 26;
+        this.camera.x = damp(this.camera.x, p.x + lookAheadX + leanPanX, 8.5, dt);
+        this.camera.y = damp(this.camera.y, p.y + lookAheadY + leanPanY, 8.5, dt);
+      }
+
+      // Decaying trauma^2 screen shake scaled by Settings slider
+      if (this.camera.shakeTrauma > 0) {
+        this.camera.shakeTrauma = Math.max(0, this.camera.shakeTrauma - dt * 2.8);
+        const amt = this.camera.shakeTrauma * this.camera.shakeTrauma * 12 * this.save.settings.screenShake;
+        this.camera.shakeX = (Math.random() - 0.5) * 2 * amt;
+        this.camera.shakeY = (Math.random() - 0.5) * 2 * amt;
+      } else {
+        this.camera.shakeX = 0;
+        this.camera.shakeY = 0;
+      }
+
+      // Update dust motes, tracers, flashes, particles, toast
+      this.lighting.updateMotes(dt, this.level ? this.level.width : 1200, this.level ? this.level.height : 900);
+
+      for (let i = this.tracers.length - 1; i >= 0; i--) {
+        this.tracers[i].life -= dt;
+        if (this.tracers[i].life <= 0) this.tracers.splice(i, 1);
+      }
+      for (let i = this.flashes.length - 1; i >= 0; i--) {
+        this.flashes[i].life -= dt;
+        if (this.flashes[i].life <= 0) this.flashes.splice(i, 1);
+      }
+      for (let i = this.particles.length - 1; i >= 0; i--) {
+        const pt = this.particles[i];
+        pt.life -= dt;
+        if (pt.life <= 0) {
+          this.particles.splice(i, 1);
+          continue;
+        }
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.vx *= 0.9;
+        pt.vy *= 0.9;
+      }
+
+      if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
+      if (this.toastTimer > 0) {
+        this.toastTimer -= dt;
+        if (this.toastTimer <= 0) this.dom.hudToast.textContent = '';
+      }
+    }
+
+    _updateHud(curSec) {
+      const p = this.player;
+      const ws = this.weaponStats;
+      if (!p || !this.level) return;
+
+      if (curSec) this.dom.hudSector.textContent = curSec.label;
+
+      if (this.mode === 'sweep') {
+        const total = this.level.enemies.length;
+        const cleared = this.level.enemies.filter((e) => !e.alive).length;
+        const diff = this.level.difficulty;
+        this.dom.hudModeReadout.textContent = `F${this.level.floorNumber} · ${diff.tier} · ${cleared}/${total}`;
+        this.dom.hudModeReadout.style.color = diff.color;
+        this.dom.hudSubReadout.textContent = this.level.modifier
+          ? `${this.level.modifier} · ${this.save.credits} SC`
+          : `${this.save.credits} SC`;
+        this.dom.hudSplitDelta.textContent = '';
+      } else {
+        this.dom.hudModeReadout.textContent = formatTime(this.srTimer);
+        this.dom.hudModeReadout.style.color = '#e5e7eb';
+        const rem = this.level.enemies.filter((e) => e.alive).length;
+        this.dom.hudSubReadout.textContent = `${this.speedrunDivision.toUpperCase()} · ${10 - rem}/10 HOSTILES · [SPACE] RESTART`;
+        if (this.srLastSplitDelta != null) {
+          const sign = this.srLastSplitDelta <= 0 ? '' : '+';
+          this.dom.hudSplitDelta.textContent = `SPLIT ${sign}${this.srLastSplitDelta.toFixed(2)}s`;
+          this.dom.hudSplitDelta.className =
+            'hud-split-delta tabular ' + (this.srLastSplitDelta <= 0 ? 'ahead' : 'behind');
+        } else {
+          this.dom.hudSplitDelta.textContent = '';
+        }
+      }
+
+      // Bottom-right Minimal HUD elements
+      this.dom.hudWeaponTag.textContent = p.reloading ? `${ws.name} · RELOADING` : ws.name;
+      this.dom.hudAmmoCur.textContent = String(p.ammo);
+      this.dom.hudAmmoCur.className =
+        'hud-ammo-cur' + (p.ammo === 0 ? ' empty' : p.ammo <= Math.ceil(ws.magSize * 0.25) ? ' low' : '');
+      this.dom.hudAmmoRes.textContent = `/ ${p.reserve}`;
+
+      const hpPct = clamp((p.hp / p.maxHp) * 100, 0, 100);
+      const ghostPct = clamp((p.hpGhost / p.maxHp) * 100, 0, 100);
+      this.dom.hudHpLabel.textContent = `HP ${Math.round(p.hp)}`;
+      this.dom.hudHpFill.style.width = hpPct + '%';
+      this.dom.hudHpFill.className = 'hud-hp-fill' + (hpPct < 35 ? ' crit' : '');
+      this.dom.hudHpGhost.style.width = ghostPct + '%';
+
+      this.dom.hudLightLabel.textContent = p.flashlightOn ? '[G] LIGHT ON' : '[G] LIGHT OFF';
+      this.dom.hudCapFill.style.width = Math.round((p.flashlightOn ? p.capacitor : 0) * 100) + '%';
+
+      // Stairwell landing quick action bar
+      this.dom.hudLandingBar.classList.toggle(
+        'hidden',
+        !(this.mode === 'sweep' && this._isPlayerOnUnlockedLanding())
+      );
+    }
+
+    /* ======================================================================
+       EXACT 6-PASS RENDERING PIPELINE (PER FRAME)
+       ====================================================================== */
+    _renderGameplay() {
+      const ctx = this.ctx;
+      const wctx = this.lighting.worldCtx;
+      const p = this.player;
+      const ws = this.weaponStats;
+      if (!p || !this.level || !wctx) return;
+
+      // PASS 1: World Base Clear — Hardcore Pitch Black Void (#050608)
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = '#050608';
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+      // Compute raycasted visibility cone from (leaned) muzzle origin
+      const origin = this._computePlayerMuzzleOrigin();
+      const sprinting =
+        (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
+        (this.keys.has('KeyW') || this.keys.has('KeyS') || this.keys.has('KeyA') || this.keys.has('KeyD') ||
+          this.keys.has('ArrowUp') || this.keys.has('ArrowDown') || this.keys.has('ArrowLeft') || this.keys.has('ArrowRight'));
+
+      const effHalfFov = ws.coneHalfAngle * (sprinting ? 0.78 : 1.0);
+      const effRange = ws.coneRange * (sprinting ? 0.72 : 1.0);
+      const opaqueSegments = SC.Lighting.collectOpaqueSegments(this.level);
+      const conePoly = p.flashlightOn
+        ? SC.Lighting.computeConePolygon(origin.muzzleX, origin.muzzleY, p.angle, effHalfFov, effRange, opaqueSegments)
+        : null;
+
+      // Enemy faint flashlight cones (strictly visible only when enemy has LOS to player — never leaks through solid walls)
+      const enemyCones = [];
+      for (const e of this.level.enemies) {
+        if (!e.alive || e.state === 'STUNNED') continue;
+        if (Math.hypot(e.x - p.x, e.y - p.y) > 420) continue;
+        if (!SC.Lighting.hasLineOfSight(p.x, p.y, e.x, e.y, opaqueSegments)) continue;
+        const ex = e.x + Math.cos(e.angle) * 16;
+        const ey = e.y + Math.sin(e.angle) * 16;
+        const erange = 145;
+        enemyCones.push({
+          x: ex,
+          y: ey,
+          range: erange,
+          poly: SC.Lighting.computeConePolygon(ex, ey, e.angle, 0.32, erange, opaqueSegments),
+        });
+      }
+
+      // Room bounce cover props & open doorway drop-off references
+      const roomCoverProps = p.insideRoom
+        ? this.level.props.filter((pr) => pr.sectorId === p.insideRoom.id && pr.solid)
+        : [];
+      const openRoomDoors = p.insideRoom
+        ? this.level.doors.filter(
+            (d) =>
+              (d.sectorA === p.insideRoom.id || d.sectorB === p.insideRoom.id) &&
+              (d.openProgress > 0.35 || d.breached)
+          )
+        : [];
+
+      const lightState = {
+        bodyX: p.x,
+        bodyY: p.y,
+        muzzleX: origin.muzzleX,
+        muzzleY: origin.muzzleY,
+        aimAngle: p.angle,
+        coneRange: effRange,
+        conePoly,
+        flashlightOn: p.flashlightOn,
+        capacitorPower: p.capacitor,
+        insideRoom: p.insideRoom,
+        bounceAlpha: p.bounceAlpha,
+        roomCoverProps,
+        openRoomDoors,
+        flashes: this.flashes.map((f) => ({
+          x: f.x,
+          y: f.y,
+          radius: f.radius,
+          alpha: f.alpha * (f.life / f.maxLife),
+          poly: f.poly,
+        })),
+        enemyCones,
+      };
+
+      // PASS 2 & 3: Offscreen World Layer + Strictly Masked Hardcore Composition
+      this.lighting.renderMask(this.dpr, this.camera, lightState);
+
+      wctx.setTransform(1, 0, 0, 1, 0, 0);
+      wctx.clearRect(0, 0, this.lighting.width, this.lighting.height);
+      wctx.save();
+      wctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.camera.applyTransform(wctx);
+
+      // 3.1 Procedural Floor Textures per sector
+      for (const sec of this.level.sectors) {
+        wctx.fillStyle = SC.Textures.getFloorPattern(sec.archetype);
+        wctx.fillRect(sec.x, sec.y, sec.w, sec.h);
+      }
+
+      // 3.2 Persistent Floor Decals
+      SC.Textures.drawDecals(wctx, this.decals);
+
+      // 3.3 Soft 6-10px AO Drop Shadows along wall bases
+      drawWallAO(wctx, this.level.walls);
+
+      // 3.4 Room Storytelling Props
+      drawProps(wctx, this.level, this.elapsedTime);
+
+      // 3.5 Hinged Doors
+      drawDoors(wctx, this.level.doors);
+
+      // 3.6 Entities (Hostiles, Civilians, Player Operator)
+      for (const c of this.level.civilians) {
+        if (!c.alive) continue;
+        drawCivilian(wctx, c, this.elapsedTime);
+      }
+
+      for (const e of this.level.enemies) {
+        if (!e.alive && e.koTimer <= 0) continue;
+        wctx.save();
+        if (!e.alive) wctx.globalAlpha = clamp(e.koTimer / 0.4, 0, 1) * 0.7;
+        drawTacticalOperator(wctx, {
+          x: e.x,
+          y: e.y,
+          angle: e.angle,
+          stridePhase: e.isRoamer ? this.elapsedTime * 7 : 0,
+          weaponId: e.weapon,
+          isPlayer: false,
+          torsoColor: e.heavy ? '#1d2126' : e.armor > 0 ? '#2e3339' : '#232629',
+          helmetColor: e.heavy ? '#16191d' : '#282c31',
+          accentColor: e.accent,
+          heavy: e.heavy,
+          hitFlash: e.hitFlash,
+          stunSway: e.state === 'STUNNED' ? Math.sin(this.elapsedTime * 16) * 0.45 : 0,
+          telegraph: e.state === 'TELEGRAPH' ? e.telegraphTimer : 0,
+        });
+        wctx.restore();
+      }
+
+      drawTacticalOperator(wctx, {
+        x: p.x,
+        y: p.y,
+        angle: p.angle,
+        leanOffsetX: origin.leanOffsetX,
+        leanOffsetY: origin.leanOffsetY,
+        stridePhase: p.stridePhase,
+        recoilOffset: p.recoilOffset,
+        weaponId: ws.weaponId,
+        loadout: ws.loadout,
+        isPlayer: true,
+        torsoColor: '#434f3f',
+        helmetColor: '#282e35',
+        accentColor: '#313a2e',
+      });
+
+      // 3.7 2.5D Extruded Walls
+      drawWalls25D(wctx, this.level.walls);
+
+      // 3.8 Volumetric Cone Tint & Drifting Dust Motes (exclusively inside direct flashlight cone)
+      this.lighting.drawConeAtmosphere(wctx, lightState);
+      wctx.restore();
+
+      // Composite strictly masked world onto pitch-black main canvas
+      this.lighting.compositeToMain(ctx);
+
+      // PASS 4: Additive World FX (Above Mask, Below UI)
+      ctx.save();
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.camera.applyTransform(ctx);
+
+      // Speedrun PB Ghost Replay (faint pale-cyan translucent flashlight cone; never lights hidden geometry)
+      if (this.mode === 'speedrun' && this.ghostEnabled && this.srStarted) {
+        this._drawSpeedrunGhost(ctx);
+      }
+
+      // Diegetic Green / IR Laser Beam & Dot (strictly clipped to walls/enemies, no room bounce)
+      if (ws.laserColor) {
+        this._drawPlayerLaser(ctx, origin.muzzleX, origin.muzzleY, p.angle, effRange, opaqueSegments, ws.laserColor);
+      }
+
+      // Bright Orange-White Muzzle Flash cores
+      for (const f of this.flashes) {
+        const t = f.life / f.maxLife;
+        const r = 18 * t + 6;
+        const g = ctx.createRadialGradient(f.x, f.y, 1, f.x, f.y, r);
+        g.addColorStop(0, `rgba(255, 250, 224, ${0.95 * t})`);
+        g.addColorStop(0.45, `rgba(255, 174, 66, ${0.75 * t})`);
+        g.addColorStop(1, 'rgba(255, 174, 66, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, r, 0, TWO_PI);
+        ctx.fill();
+      }
+
+      // Fast Bullet Tracer Streaks
+      for (const tr of this.tracers) {
+        const a = clamp(tr.life / 0.065, 0, 1);
+        ctx.strokeStyle = tr.isEnemy ? `rgba(255, 138, 92, ${a * 0.9})` : `rgba(255, 242, 198, ${a * 0.92})`;
+        ctx.lineWidth = tr.isEnemy ? 1.5 : 1.35;
+        ctx.beginPath();
+        ctx.moveTo(tr.x1, tr.y1);
+        ctx.lineTo(tr.x2, tr.y2);
+        ctx.stroke();
+      }
+
+      // Plaster Dust Puffs & Wood Splinter Particles
+      for (const pt of this.particles) {
+        ctx.globalAlpha = clamp(pt.life / pt.maxLife, 0, 1);
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.r, 0, TWO_PI);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // PASS 5: World Context Prompts (only when close / visible)
+      this._drawWorldContextPrompt(ctx);
+
+      ctx.restore();
+
+      // PASS 6: Screen-Space Reticle / Diegetic Arc & Subtle Vignette
+      ctx.save();
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this._drawVignette(ctx);
+      if (this.state === 'playing' && !this.activeModal) {
+        this._drawReticle(ctx);
+      }
+      ctx.restore();
+    }
+
+    _drawPlayerLaser(ctx, ox, oy, angle, maxRange, opaqueSegments, color) {
+      const hit = SC.Lighting.castRay(ox, oy, angle, maxRange, opaqueSegments);
+      const dx = Math.cos(angle);
+      const dy = Math.sin(angle);
+      let bestT = hit.dist;
+
+      for (const e of this.level.enemies) {
+        if (!e.alive) continue;
+        const t = rayCircleIntersect(ox, oy, dx, dy, e.x, e.y, e.heavy ? 16 : 13, bestT);
+        if (t !== null && t < bestT) bestT = t;
+      }
+
+      const lx = ox + dx * bestT;
+      const ly = oy + dy * bestT;
+
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.28;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(lx, ly);
+      ctx.stroke();
+
+      ctx.globalAlpha = 0.92;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 2.3, 0, TWO_PI);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    _drawSpeedrunGhost(ctx) {
+      const ghost = this.save.speedrun[this.speedrunDivision].ghost;
+      if (!ghost || ghost.length < 2) return;
+      const t = this.srTimer;
+      if (t > ghost[ghost.length - 1].t + 0.5) return;
+
+      let idx = 0;
+      while (idx < ghost.length - 2 && ghost[idx + 1].t < t) idx++;
+      const a = ghost[idx];
+      const b = ghost[idx + 1];
+      const frac = clamp((t - a.t) / Math.max(0.001, b.t - a.t), 0, 1);
+      const gx = lerp(a.x, b.x, frac);
+      const gy = lerp(a.y, b.y, frac);
+      const ga = lerpAngle(a.angle, b.angle, frac);
+
+      // Faint pale-cyan translucent flashlight cone silhouette racing through the dark
+      ctx.save();
+      ctx.translate(gx, gy);
+      ctx.rotate(ga);
+      const grad = ctx.createRadialGradient(8, 0, 4, 8, 0, 170);
+      grad.addColorStop(0, 'rgba(130, 224, 240, 0.22)');
+      grad.addColorStop(0.7, 'rgba(130, 224, 240, 0.08)');
+      grad.addColorStop(1, 'rgba(130, 224, 240, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, 170, -0.36, 0.36);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(140, 232, 245, 0.32)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, 8, 0, TWO_PI);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    _drawWorldContextPrompt(ctx) {
+      const inter = this._findNearestInteractable();
+      if (!inter) return;
+      let label = '';
+      if (inter.type === 'door') {
+        const d = inter.target;
+        if (d.lockedStairwell && !this.level.stairwellUnlocked) {
+          const rem = this.level.enemies.filter((e) => e.alive).length;
+          label = `LOCKED · ${rem} HOSTILES REMAINING`;
+        } else if (d.breachOnly && !d.breached) {
+          label = '[HOLD F] BREACH SECURITY';
+        } else if (d.isOpen) {
+          label = '[F] CLOSE';
+        } else {
+          label = '[F] OPEN · [HOLD F] BREACH';
+        }
+      } else if (inter.type === 'crate') {
+        label = '[F] RESTOCK AMMO / MED';
+      } else if (inter.type === 'workbench') {
+        label = '[F] WORKBENCH TERMINAL';
+      }
+
+      if (!label) return;
+      ctx.save();
+      ctx.font = '600 10px ui-monospace, Consolas, monospace';
+      const w = ctx.measureText(label).width + 14;
+      const px = inter.x - w * 0.5;
+      const py = inter.y - 26;
+      ctx.fillStyle = 'rgba(10, 12, 15, 0.88)';
+      ctx.fillRect(px, py - 11, w, 17);
+      ctx.strokeStyle = '#46505a';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(px + 0.5, py - 10.5, w - 1, 16);
+      ctx.fillStyle = '#e5e7eb';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, inter.x, py + 1);
+      ctx.restore();
+    }
+
+    _drawVignette(ctx) {
+      const cx = this.viewW * 0.5;
+      const cy = this.viewH * 0.5;
+      const outer = Math.hypot(cx, cy);
+      const vg = ctx.createRadialGradient(cx, cy, outer * 0.45, cx, cy, outer);
+      vg.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      vg.addColorStop(1, 'rgba(0, 0, 0, 0.52)');
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+
+      // Low-HP peripheral crimson pulse (<35% HP)
+      if (this.player && this.player.hp / this.player.maxHp < 0.35) {
+        const urgency = 1 - this.player.hp / (this.player.maxHp * 0.35);
+        const pulse = 0.22 + (0.14 + urgency * 0.2) * (0.5 + 0.5 * Math.sin(this.elapsedTime * 6));
+        const hg = ctx.createRadialGradient(cx, cy, outer * 0.38, cx, cy, outer);
+        hg.addColorStop(0, 'rgba(140, 20, 20, 0)');
+        hg.addColorStop(1, `rgba(145, 22, 22, ${pulse})`);
+        ctx.fillStyle = hg;
+        ctx.fillRect(0, 0, this.viewW, this.viewH);
+      }
+    }
+
+    _drawReticle(ctx) {
+      const mx = this.mouseScreen.x;
+      const my = this.mouseScreen.y;
+      const style = this.save.settings.crosshair;
+      const diegetic = this.save.settings.hudMode === 'diegetic';
+
+      // Diegetic whisper-thin curved mag & HP arc around cursor
+      if (diegetic && this.player && this.weaponStats) {
+        const ammoFrac = this.player.ammo / this.weaponStats.magSize;
+        const hpFrac = this.player.hp / this.player.maxHp;
+        ctx.save();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(229, 231, 235, 0.16)';
+        ctx.beginPath();
+        ctx.arc(mx, my, 18, -Math.PI * 0.35, Math.PI * 0.35);
+        ctx.stroke();
+
+        ctx.strokeStyle = ammoFrac < 0.25 ? '#c9a24b' : '#e5e7eb';
+        ctx.beginPath();
+        ctx.arc(mx, my, 18, -Math.PI * 0.35, -Math.PI * 0.35 + Math.PI * 0.7 * ammoFrac);
+        ctx.stroke();
+
+        ctx.strokeStyle = hpFrac < 0.35 ? '#d93838' : '#8a9a6b';
+        ctx.beginPath();
+        ctx.arc(mx, my, 18, Math.PI * 0.65, Math.PI * 0.65 + Math.PI * 0.7 * hpFrac);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Reload ring around reticle
+      if (this.player && this.player.reloading) {
+        const prog = 1 - this.player.reloadTimer / Math.max(0.01, this.player.reloadTotal);
+        ctx.strokeStyle = '#c9a24b';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(mx, my, 12, -Math.PI * 0.5, -Math.PI * 0.5 + TWO_PI * prog);
+        ctx.stroke();
+      }
+
+      // Hitmarker flash
+      if (this.hitMarkerTimer > 0) {
+        const col =
+          this.hitMarkerKind === 'headshot' ? '#d93838' : this.hitMarkerKind === 'armor' ? '#c9a24b' : '#e5e7eb';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.6;
+        const s = 4;
+        const e = 9;
+        ctx.beginPath();
+        ctx.moveTo(mx - e, my - e); ctx.lineTo(mx - s, my - s);
+        ctx.moveTo(mx + e, my - e); ctx.lineTo(mx + s, my - s);
+        ctx.moveTo(mx - e, my + e); ctx.lineTo(mx - s, my + s);
+        ctx.moveTo(mx + e, my + e); ctx.lineTo(mx + s, my + s);
+        ctx.stroke();
+      }
+
+      if (style === 'none') return;
+      ctx.strokeStyle = 'rgba(235, 240, 244, 0.82)';
+      ctx.fillStyle = 'rgba(235, 240, 244, 0.9)';
+      if (style === 'dot') {
+        ctx.beginPath();
+        ctx.arc(mx, my, 2, 0, TWO_PI);
+        ctx.fill();
+      } else {
+        const gap = 4 + (this.player ? this.player.recoilOffset * 1.1 : 0);
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(mx - gap - 5, my); ctx.lineTo(mx - gap, my);
+        ctx.moveTo(mx + gap, my); ctx.lineTo(mx + gap + 5, my);
+        ctx.moveTo(mx, my - gap - 5); ctx.lineTo(mx, my - gap);
+        ctx.moveTo(mx, my + gap); ctx.lineTo(mx, my + gap + 5);
+        ctx.stroke();
+      }
+    }
+
+    /* ======================================================================
+       LIVE TITLE SCREEN BACKDROP (BREATHING OPERATOR SWEEPING DOORWAY)
+       ====================================================================== */
+    _renderTitleBackdrop(dt) {
+      this.titleTime += dt;
+      const ctx = this.ctx;
+      const wctx = this.lighting.worldCtx;
+      const ts = this.titleScene;
+      if (!ts || !wctx) return;
+
+      this.lighting.updateMotes(dt, 760, 420);
+
+      // Position camera so the operator & sweeping concrete doorway anchor the right 60% of the viewport
+      const cam = {
+        x: 335,
+        y: 200,
+        zoom: clamp(Math.min(this.viewW / 860, this.viewH / 460), 1.0, 1.8),
+        applyTransform: (c) => {
+          c.translate(this.viewW * 0.56, this.viewH * 0.5);
+          c.scale(cam.zoom, cam.zoom);
+          c.translate(-cam.x, -cam.y);
+        },
+      };
+
+      const op = ts.operator;
+      const sweepAng = Math.sin(this.titleTime * 0.55) * 0.42;
+      const breathe = Math.sin(this.titleTime * 1.9) * 0.9;
+      const muzzleX = op.x + Math.cos(sweepAng) * 20;
+      const muzzleY = op.y + Math.sin(sweepAng) * 20;
+
+      const opaque = SC.Lighting.collectOpaqueSegments(ts);
+      const conePoly = SC.Lighting.computeConePolygon(muzzleX, muzzleY, sweepAng, 0.48, 430, opaque);
+
+      const lightState = {
+        bodyX: op.x,
+        bodyY: op.y,
+        muzzleX,
+        muzzleY,
+        aimAngle: sweepAng,
+        coneRange: 410,
+        conePoly,
+        flashlightOn: true,
+        capacitorPower: 1,
+        insideRoom: null,
+        bounceAlpha: 0,
+        flashes: [],
+        enemyCones: [],
+      };
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = '#050608';
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+      this.lighting.renderMask(this.dpr, cam, lightState);
+
+      wctx.setTransform(1, 0, 0, 1, 0, 0);
+      wctx.clearRect(0, 0, this.lighting.width, this.lighting.height);
+      wctx.save();
+      wctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      cam.applyTransform(wctx);
+
+      for (const sec of ts.sectors) {
+        wctx.fillStyle = SC.Textures.getFloorPattern(sec.archetype);
+        wctx.fillRect(sec.x, sec.y, sec.w, sec.h);
+      }
+      drawWallAO(wctx, ts.walls);
+      drawProps(wctx, ts, this.titleTime);
+
+      const eqW = this.save.equippedWeapon || 'mp9s';
+      drawTacticalOperator(wctx, {
+        x: op.x,
+        y: op.y,
+        angle: sweepAng,
+        recoilOffset: breathe * 0.45,
+        weaponId: eqW,
+        loadout: this.save.weaponLoadouts[eqW],
+        isPlayer: true,
+        torsoColor: '#434f3f',
+        helmetColor: '#282e35',
+      });
+
+      drawWalls25D(wctx, ts.walls);
+      this.lighting.drawConeAtmosphere(wctx, lightState);
+      wctx.restore();
+
+      this.lighting.compositeToMain(ctx);
+    }
+
+    /* ======================================================================
+       MAIN REQUESTANIMATIONFRAME LOOP
+       ====================================================================== */
+    _loop(ts) {
+      const rawDt = (ts - this._lastFrameTs) / 1000;
+      this._lastFrameTs = ts;
+      const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
+
+      if (this.activeModal === 'workbench') {
+        this._renderWorkbenchPreview(dt);
+      } else if (this.activeModal !== null || this.state === 'paused' || this.state === 'gameover') {
+        // Keep background canvas static while modal overlay is open so CPU stays idle and responsive
+      } else if (this.state === 'title') {
+        this._renderTitleBackdrop(dt);
+      } else if (this.state === 'playing') {
+        this._updatePlaying(dt);
+        this._renderGameplay();
+      } else if (this.state === 'transition') {
+        this._updateStairwellTransition(dt);
+        this._renderGameplay();
+      }
+
+      requestAnimationFrame((nextTs) => this._loop(nextTs));
+    }
+  }
+
+  // Boot cleanly on DOM ready
+  if (typeof document !== 'undefined') {
+    const boot = function () {
+      if (!SC.Game) {
+        SC.Game = new SectorClearGame();
+      }
+    };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', boot);
+    } else {
+      boot();
+    }
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

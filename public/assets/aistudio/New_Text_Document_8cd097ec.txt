@@ -1,0 +1,420 @@
+# PROJECT SPECIFICATION: SECTOR CLEAR
+**Role:** You are a senior HTML5 game engineer, technical artist, and systems designer. Build the complete, fully playable, zero-backend browser game **SECTOR CLEAR**—a gritty, realistic top-down tactical CQB shooter featuring strict 2D raycasted flashlight-only visibility, permanent Hardcore darkness with interior-only room light bounce, two game modes (fixed Speedrun & procedural multi-story Sweep), smooth stairwell floor transitions, and a full Workbench/Gunsmith system.
+
+Write **complete, production-grade code with zero placeholders, zero `// TODO` stubs, zero external image/audio/font CDNs, and zero build steps required** so the repository deploys directly via **GitHub Pages** (`Settings → Pages → Deploy from branch main`) and also works when opened locally via `index.html`.
+
+---
+
+## 1. TECHNICAL CONSTRAINTS & FILE STRUCTURE
+
+- **Stack:** Pure HTML5, CSS3, Vanilla JavaScript (ES2020+), HTML5 2D `<canvas>`, Web Audio API, `localStorage`.
+- **Module Loading (No Bundler / No CORS issues):** Use **ordered classic `<script>` tags** attaching clean modules onto a single shared namespace `window.SectorClear` so the game runs identically on both `https://*.github.io/` and local `file://` without Vite, npm, or ES-module CORS errors.
+- **Zero External Assets:** All textures (concrete, carpet, tile, wood) are generated procedurally on offscreen `<canvas>` elements at startup; all sound effects and room reverb/echoes are synthesized via Web Audio API; typography uses crisp system monospace stacks (`ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace`).
+- **Fixed-Timestep Simulation:** `requestAnimationFrame` loop with clamped `deltaTime` (`Math.min(dt, 0.05)`) so physics, raycasting, recoil, and timers stay smooth and deterministic at 60–144+ Hz. Support crisp HiDPI rendering using `window.devicePixelRatio`.
+
+### Exact File Layout
+```text
+sector-clear/
+├── index.html       # Fullscreen canvas + UI overlays (Title, Mode Select, Workbench, Settings, End/Extract, Transition Card)
+├── style.css        # Stark, dark tactical monospace UI, crisp borders, animated pip bars, responsive layout
+├── textures.js      # Procedural 64×64 tileable CanvasPattern generators + decal stamping helpers
+├── audio.js         # Web Audio API synthesizer (weapon-specific shots, room/hallway echo, footsteps, breaches, UI ticks)
+├── armory.js        # Weapon catalog, attachment definitions, Lv 1–5 upgrades, live stat calculator, save/load defaults
+├── lighting.js      # 2D raycast visibility polygon, flashlight cone mask, interior room bounce, muzzle flash, dust motes
+├── levels.js        # Fixed Speedrun killhouse + procedural multi-story BSP building generator & enemy placer
+└── game.js          # Core state machine, physics, player/lean/reload, enemy AI, modes, ghost replay, render pipeline, UI wiring
+```
+
+---
+
+## 2. ART DIRECTION & PROCEDURAL REALISM (BULLET ECHO READABILITY + TACTICAL REALISM)
+
+Combine **Bullet Echo's chunky, crystal-clear top-down silhouettes and punchy directional cone lighting** with a **grounded, desaturated, realistic indoor tactical diorama**—no neon glows, no cartoony skins, no flashy outlines.
+
+### Color Palette
+- **Unlit Void (Hardcore Darkness):** `#050608` (pure `#000000` outer mask)
+- **Concrete Floor:** `#3c4146` with subtle grit/scuff marks
+- **Scuffed Linoleum / Breakroom:** `#4b4f4c`
+- **Dusty Office Carpet:** `#32353d`
+- **Dark Walnut Wood (Desks / Doors / Trim):** `#3b2f26`
+- **Brushed Steel (Security Doors / Handrails / Cabinets):** `#555c63`
+- **2.5D Wall Top Bevel:** `#5d646b` (with `#1f2328` outer rim)
+- **Flashlight Beam (Tungsten/LED):** Core `#fff2d6` fading outward to muted amber-gray `rgba(214, 198, 168, 0.18)`
+- **Optic Lasers:** Tactical Green `#3aff7a` (or IR Red `#ff3b30` variant)
+- **Muzzle Flash:** Bright orange-white core `#fffae0` → `#ffae42`
+- **Stairwell Lights:** Locked muted red `#b83232` → Unlocked tactical amber/green `#6ba85a` / `#d49b3a`
+- **Hostiles:** Charcoal (`#232629`), dark olive (`#3b4032`), or muted maroon bandana/accent (`#6b3131`) with matte black rifles
+- **No-Shoot Civilians:** Desaturated denim (`#4e6273`), beige (`#8c8273`), or soft grey (`#7d8084`) with **clearly visible raised empty hands** so instant target ID works in a split-second beam sweep
+
+### Procedural Surface Textures (`textures.js`)
+Generate tileable `64×64` offscreen canvases once at startup and cache them as `CanvasPattern`:
+1. **Concrete:** Mottled value noise, tiny pit specks, faint hairline fracture.
+2. **Carpet:** Subtle woven crosshatch fibers, slight uneven wear spots.
+3. **Tile Grout (Lobby/Bath/Utility):** Clean tile grid with slightly darker scuffed grout lines.
+4. **Wood Planks (Breakroom/Residential):** Horizontal plank seams, subtle grain lines, faint value variation per plank.
+5. **Hazard Caution Strip (Stairwell bottom lip):** Desaturated muted-yellow/black diagonal stripes.
+
+### 2.5D Extruded Architecture & Storytelling Props
+- **Extruded Walls:** Draw walls with thick dark structural base (`#1f2328`), slightly inset lighter top cap (`#5d646b`), and `6–10px` soft black ambient occlusion gradient shadows cast onto the floor along wall bases, pillars, desks, and shelving.
+- **Room Props (All Collidable Where Appropriate):**
+  - *Lobby / Entry:* Reception desk, small planter circles, exit mat rectangle.
+  - *Office / Study:* Walnut desks with tiny monitor rectangles, swivel chairs, filing cabinets, scattered off-white paper rectangles.
+  - *Storage / Utility:* Metal shelving racks creating tight narrow aisles, cardboard crate clusters.
+  - *Breakroom / Residential:* Rectangular table, kitchenette counter, muted couch/bed silhouette.
+  - *Hallways:* Electrical panel boxes on walls, tiny red fire extinguisher dots, cable tray lines, baseboards.
+  - *Stairwell:* Concrete stair tread lines with step shading, steel handrail bar, bottom caution tape strip, subtle Workbench terminal crate on the landing, status LED dot by the door.
+- **Persistent Floor Decals (per floor/run):** Spent brass casings spinning out right and settling on the floor, concrete bullet craters/dust marks, and splintered wood chips around kicked doors.
+
+### Procedural Tactical Operator Sprite
+Layered top-down character drawn procedurally (~`28–32px` shoulder span = `~0.8–1.0m` scale):
+1. **Contact Shadow:** Tight dark soft ellipse directly under boots.
+2. **Boots / Stance:** Alternating dark boot tips shifting subtly with movement stride velocity.
+3. **Plate Carrier & Torso:** Rounded matte olive/ranger-green or wolf-grey torso block with subtle webbing lines, chest pouches, dark shoulder pads, and a tiny radio antenna nub on the left rear shoulder.
+4. **Articulated Forearms & Dynamic Weapon:** Forearms grip the **actual equipped gun silhouette** from the Workbench:
+   - *MP9-S:* Compact SMG body, short barrel/foregrip.
+   - *M4A1 CQB:* Standard carbine length, railed handguard, stock.
+   - *M1014 Breacher:* Chunky receiver, wider barrel/tube silhouette.
+   - *USP-45 Tac:* Compact pistol extended in a two-handed grip.
+   - *MK18 Mod 1:* Sleek short-barreled rifle with thicker rail profile.
+   - *Visual Attachment Changes:* Suppressor draws an extended matte cylinder on muzzle; Compensator draws slotted tip; Tight-Beam/Flood module changes barrel lamp bezel size; Red Dot draws small optic housing; Laser projects a faint razor-thin beam line + bright dot clipped strictly to walls/enemies inside the light cone.
+5. **High-Cut Helmet & Comms:** Rounded matte-charcoal helmet dome, small NVG mount bracket on the front brow, side ear-pro cup nubs, and a subtle dull crescent highlight on top so facing direction reads immediately.
+6. **`Q` / `E` Lean Animation:** While peeking, the operator's **boots stay planted** outside the frame while the upper torso, helmet, forearms, and weapon translate smoothly (`~16–20px` lateral shift) left or right around the doorframe. Add subtle directional camera pan along the lean vector.
+7. **Recoil & Juice:** Firing kicks the weapon sprite backward briefly into the shoulder, ejects spinning brass casings, triggers micro screen shake (scaled by Settings slider), throws plaster dust puffs on concrete impacts, and blasts wood splinters when kicking/shooting doors.
+
+---
+
+## 3. HARDCORE LIGHTING & VISIBILITY ENGINE (`lighting.js`)
+
+**CRITICAL RULE: Always Hardcore Mode.** There is **no** Shadow Persistence toggle, **no** fog-of-war ghost memory, and **no** minimap. Any pixel not actively lit by (a) the direct raycasted flashlight cone, (b) the enclosed-room bounce light, (c) a brief muzzle flash, or (d) an enemy's faint flashlight/muzzle flash must render pitch black (`#000000`).
+
+### A. Strict 2D Raycasted Flashlight Cone
+- Cast rays originating at the **equipped muzzle/lamp world position** (shifted accurately when leaning with `Q`/`E`) across the weapon's view cone `[angle - halfFov, angle + halfFov]`.
+- Intersect against all opaque static wall segments, closed door segments, and tall cover blocks (pillars/shelves; low desks can optionally allow light over them while still blocking body movement, or block lower shadows—keep tall walls, closed doors, pillars, and high shelves light-blocking).
+- Sort all ray endpoints (wall corners within cone + cone boundary rays + `±0.0001 rad` epsilon offset rays) by angle to build a razor-sharp visibility polygon.
+- Layer a **volumetric dual-gradient** inside the polygon:
+  - Narrow bright hot-spot core down the center axis.
+  - Softer wider spill gradient toward cone edges and max range.
+  - Subtle drifting ambient dust-mote specks visible exclusively inside the lit polygon.
+- Enemy flashlights (dimmer, shorter range, warm-pale tint) and muzzle flashes cast subtle localized flashes revealing *only* their immediate geometry when they fire or sweep.
+
+### B. Interior Room Light Bounce (Closed Areas Only)
+- **Strict Trigger:** Every frame, check whether the **player's ACTUAL body center `(player.x, player.y)`**—NOT the leaned torso or muzzle/camera origin—is inside a closed room sector's interior rectangle with a `10px` inset margin (so standing in the doorway threshold does NOT trigger bounce).
+- **`Q` / `E` Peek Restriction:** Leaning left or right from a hallway, lobby, or open doorway moves the raycast origin around the corner to slice angles, **but NEVER triggers room bounce**. Everything outside the strict raycast cone remains pitch black, forcing players to commit across the threshold to perceive the whole room.
+- **When Triggered:** Smoothly lerp `bounceAlpha` from `0` up to the active bounce ceiling (`0.08` Subtle / `0.14` Standard / `0.22` Bright from Settings, scaled up slightly by the *High-Lumen Core* attachment or reduced slightly by the *Blackout Wing* floor modifier) over `~0.25s`. Lerp rapidly back to `0` when stepping out of the room or cutting the light.
+- **Strict Spatial Clipping:** Clip the soft radial bounce gradient strictly to the **current room sector's interior polygon bounds** (walls and doorways). Bounce light MUST NOT bleed back out into hallways or adjacent rooms.
+- **Cover Shadows Inside Bounce:** Keep faint dark occlusion shadows tucked behind large furniture/shelves/pillars inside the room so hidden threats still require a direct cone sweep.
+- **Open/Breached Door Drop-off:** When any door leading into the current room is wide open or blown off, slightly attenuate bounce intensity near that open doorway so the falloff reads physically grounded.
+
+### C. Toggle, Low-Ready & Muzzle Flash
+- **Light Toggle (`G` or Right-Click):** Instantly cuts both the raycasted cone AND interior room bounce to `0` (breaking enemy sightline lock-on while crossing dark openings). Re-enabling pulls a tiny capacitor charge bar (upgraded via Workbench *Capacitor* upgrade for faster recharge/flicker recovery).
+- **Low-Ready / Sprint (`Shift`):** Increases move speed (~1.35×) while temporarily narrowing/shortening the flashlight cone closer to your boots.
+- **Muzzle Flash:** Firing emits a brief `~0.08s` 360° micro-flash around the barrel revealing silhouettes immediately behind/beside you (Flash Hider and Suppressor substantially shrink this flash radius).
+
+---
+
+## 4. CONTROLS, GAMEPLAY PHYSICS & INTERACTION
+
+- **`WASD` / Arrow Keys:** Move operator (diagonal normalized).
+- **Mouse:** Aim rifle & flashlight cone smoothly toward world cursor.
+- **Left-Click (Hold or Tap):** Fire equipped weapon (full-auto for MP9-S/M4A1/MK18; semi-auto for USP-45/M1014).
+- **`Shift`:** Sprint / Low-Ready (faster movement, tighter closer beam, slightly louder footsteps).
+- **`Q` / `E`:** Tactical Lean / Pie Left & Right (supports **Hold** or **Toggle** mode in Settings). Keeps boots planted while upper body + muzzle lean around cover.
+- **`F`:** Context Interact (shows crisp subtle world prompt right near target):
+  - At closed door: Tap `F` to open/close **quietly**; **Hold `F` or press `Shift + F`** to **Kick / Breach** the door violently (loud noise alert, wood splinter burst, **stuns any hostile standing directly behind the door** for `~1.8s` and grants a Clean Breach credit if neutralized while stunned).
+  - At Ammo/Restock Crate: Refill ammo mags & small med patch.
+  - At Stairwell Workbench Terminal (between floors): Open Workbench overlay.
+  - At Stairwell Extract Prompt (optional): Bank credits & finish Sweep run cleanly.
+- **`G` or Right-Click:** Toggle weapon flashlight On/Off.
+- **`R`:** Manual Reload. Implement **Tactical Reload** (faster when mag still has ≥1 round chambered) vs **Dry Reload** (slower bolt rack when empty).
+- **`Space` / `Tab`:** Instant zero-loading restart in Speedrun Mode (also skips stairwell transition card after `0.6s`).
+- **`Esc` / `P`:** Pause / Settings overlay.
+
+**Ballistics & Collision:**
+- Solid circle-vs-AABB sliding collision for operator, enemies, walls, doors, and furniture.
+- Fast ray-casted projectile hitscan/high-speed tracer streaks (`~1800–2400px/s` visual tracer) for snappy gunplay with zero tunneling through thin walls.
+- **Top-Down Precision / Headshot Rule:** Clicking/hitting near the center helmet zone (`~7px` radius from enemy center) deals critical headshot damage (bypasses light armor penalty), giving skilled players tight angle reward.
+
+---
+
+## 5. TWO GAME MODES
+
+### Mode 1: SPEEDRUN MODE (Fixed Killhouse)
+- **Fixed Hand-Crafted Seed/Layout:** Same exact architectural killhouse every run for memorization and millisecond optimization:
+  - **6 Room Sectors** arranged in a crisp S-curve / loop (Entry Airlock → Breach Hall → Office Alpha → Storage Corner → Office Beta → Final Exit Airlock).
+  - **10 Static Hostiles:** Fixed pieing angles (`2` directly behind doors, `3` behind cover, `5` holding corner crossfires).
+  - **0 Roamers:** 100% deterministic enemy positions for fair timing splits.
+  - **3 No-Shoot Civilians:** Placed near hostiles to punish sloppy spraying.
+- **Two Leaderboard Divisions:**
+  - **Standard Issue:** Fixed starter MP9-S, zero upgrades, stock optics (pure skill/pathing). Suppression preset selectable in Settings.
+  - **Open Division:** Any weapon, attachment loadout, and upgrade level unlocked at the Workbench.
+- **Timer & Scoring:**
+  - Starts automatically on **first movement OR first shot** (`0.00s` precision, stops crossing the Final Exit threshold).
+  - **Penalties:** `+2.00s` per missed hostile left alive at exit; `+5.00s` per hit on a no-shoot civilian.
+  - **Instant Restart:** `Space` or `Tab` resets entities, decals, and timer instantly with zero reload flash.
+- **Persistence & Ghost Replay (`localStorage`):**
+  - Save per division: Personal Best (PB) final time, room-by-room sector split deltas (`-0.34s` / `+0.18s`), shot accuracy %, and top-10 local leaderboard.
+  - Record lightweight ghost frames `{x, y, angle, t}` sampled every `~0.08s` during the run. When chasing your PB, render your PB ghost as a **faint pale-cyan translucent flashlight cone** racing silently through the darkness ahead of you (never reveals enemies or walls to you directly—just shows where your best run's beam was at timestamp `t`, fading cleanly so it doesn't break Hardcore lighting).
+
+### Mode 2: SWEEP MODE (Endless Procedural Multi-Story Building)
+- **Core Loop:** Start on **Floor 01** inside the Entry Lobby/Stairwell. Clear every hostile in the building's sectors to unlock the Exit Stairwell (`F#-STAIR`). Step onto the landing to optionally use the **Workbench Terminal**, hit **Extract** (banks stats & streak safely), or walk up the stairs to trigger the smooth **Stairwell Ascent Transition** into the next procedurally generated story.
+- **Sweep Credits (`SC`) Payouts:** Earn SC per hostile neutralized (bonus for Clean Breach / Headshot), per room sector cleared, per story completed, multiplied by the active floor's threat/modifier multiplier (e.g., `1.0x` on F1–F2 up to `2.2x+` on F9+ / Blackout / High-Alert). Zero-civilian-penalty floors award a **Clean Sweep Bonus**.
+- **Ammo & Health Economy:** Player carries finite reserve magazines + HP (`100` max). Random cleared/utility sectors occasionally spawn **Ammo/Med Crates** (`[F] RESTOCK`). Higher floors tighten supply to keep Workbench decisions meaningful.
+- **Tracking & Records (`localStorage`):** Record best run & cumulative career stats: **Stories (Floors) Cleared**, **Total Room Sectors Cleared**, **Hostiles Neutralized**, **Clean Breaches**, **Best Run Streak**, and **Current SC Balance**.
+- **Civilian Penalty:** Hitting civilians heavily fines SC and flashes a warning; hitting `3` civilians in one Sweep run terminates the operation (`MISSION COMPROMISED`).
+
+---
+
+## 6. PROCEDURAL MULTI-STORY GENERATOR & SIZING (`levels.js`)
+
+**World Scale Reference:**
+- Operator shoulder width: `~30px` (`~0.9m`, roughly `32px = 1 meter`).
+- Standard doorway width: `44–48px` (`~1.3–1.4m`) — tight enough to slice crisply with `Q`/`E`, wide enough never to snag collision.
+- Wall thickness: `12–14px`.
+- Typical enclosed room size: `~6m×5m` to `~10m×8m` (`192×160px` to `320×256px`) — tuned precisely so interior room bounce feels readable while leaving dark cover corners.
+
+### Floor Size Scaling Table
+| Floor Tier | Stories | Footprint (meters / ~px) | Sectors / Story | Target Pacing |
+| :--- | :--- | :--- | :--- | :--- |
+| **Tight / Fast** | F1 – F2 | `~26×18m` (`832×576px`) | **4 – 5 sectors** | 45 – 90s |
+| **Standard** | F3 – F5 | `~34×24m` (`1088×768px`) | **6 – 8 sectors** | 1.5 – 2.5 min |
+| **Heavy / Complex** | F6+ | `~42×30m` (`1344×960px`) | **9 – 12 sectors** | 2.5 – 4 min |
+
+### 3-Step Architectural Generator
+1. **Pick a Building Footprint Template:**
+   - *Central Corridor (Hotel/Office):* Straight spine hallway with rooms branching off both sides; entry stairwell at one end, exit stairwell at the opposite end.
+   - *L-Wing (Clinic/Apartment Block):* Two perpendicular hallways joining at a corner lobby, creating crisp long sightlines and tight L-corners.
+   - *Ring / Loop (Commercial Floor):* Central core (storage/elevator shaft/utility) wrapped by a looping hallway with perimeter rooms—enables flanking roamers.
+2. **BSP Subdivision & Archetype Assignment:**
+   - Split wings via Binary Space Partitioning respecting `min ~5×5m` (`160×160px`) and `max ~10×8m` (`320×256px`).
+   - Assign each sector an archetype driving its procedural texture and props: `LOBBY` (spawn, always safe), `OFFICE`, `STORAGE`, `BREAKROOM`, `CORRIDOR`, and `STAIRWELL` (exit).
+   - Assign labeled IDs (e.g., `F1-S1 LOBBY`, `F1-S2 OFFICE`, `F1-S3 STORAGE`, `F1-STAIR`).
+3. **Door Carving, Clearance & Modifiers:**
+   - Connect every room to the corridor/lobby via a **spanning-tree pass** guaranteeing 100% reachability.
+   - Add `1–2` optional **adjoining doors** between neighboring rooms for tactical flank paths.
+   - **Doorway Clearance Rule:** Never spawn desks, shelves, crates, or pillars within `1.5m` (`48px`) in front of or behind any doorway so AI and `Q`/`E` leaning stay completely smooth.
+   - **Floor Modifiers (random single tag on F3+):**
+     - `BLACKOUT WING`: Slightly reduced interior bounce & darker wing corridor (`+0.3x SC`).
+     - `LOCKED SECURITY`: One high-value room door requires holding `F` to kick/breach and contains guaranteed ammo crate + bonus SC (`+0.25x SC`).
+     - `HIGH-ALERT`: Extra roamer + faster enemy reaction window (`+0.4x SC`).
+
+---
+
+## 7. STAIRWELL ASCENT TRANSITION & FLOOR DIFFICULTY RATING
+
+- **In-World Exit Stairwell (`F#-STAIR`):** Features concrete tread lines, steel handrail, bottom caution-tape lip, and a small wall-mounted **Workbench Terminal** beside the stairs.
+- **Locked → Unlocked:** While any hostile remains alive on the floor, the stairwell exit door displays a muted red LED and remains locked (`FLOOR NOT CLEAR: X REMAINING`). Once all hostiles are neutralized, play a crisp subtle chime, flip the LED to tactical amber/green, and unlock the stairwell.
+- **Landing Choice:** Stepping onto the landing lets the player interact with the **Workbench Terminal (`F`)**, click/press **`Extract`**, or step directly onto the **concrete stair treads** to ascend to `F+1`.
+- **Smooth ~2.2s Ascent Transition Sequence:**
+  1. **`0.00s – 0.45s` (Commit & Fade):** Lock player input gently, play muffled footsteps climbing concrete steps (Web Audio), zoom camera smoothly `1.0x → 1.12x` as the flashlight cone sweeps down the steps and fades cleanly to `#000000`.
+  2. **`0.45s – 1.75s` (Tactical Stencil Floor Card):** Centered on pitch black in crisp monospace:
+     - Animated rolling tick: `FLOOR 02` → **`FLOOR 03`**
+     - Layout & Modifier line: e.g., `RING LAYOUT // BLACKOUT WING`
+     - **Difficulty Rating & 5-Pip Threat Bar:** e.g., `THREAT: ▓▓▓░░  [ELEVATED]`
+     - Compact Sector Preview: `8 SECTORS • ROAMERS ACTIVE • +1.5x SC`
+     - Allow instant skip after `0.6s` via `Space` or `Left-Click`.
+  3. **`1.75s – 2.20s` (Emerge on Next Floor):** Fade out stencil card while camera settles smoothly `1.12x → 1.0x`, lighting up the new floor's entrance stairwell with the player facing the closed stairwell exit door, ready to `Q`/`E` pie or breach.
+- **Difficulty Tiers (Also shown quietly in Minimal HUD corner, e.g., `F3 • MODERATE • 4/7`):**
+  - `F1–F2`: **`LOW`** (`▓░░░░`, muted slate-green `#6ba85a`)
+  - `F3–F4`: **`MODERATE`** (`▓▓░░░`, muted amber `#c9a24b`)
+  - `F5–F6`: **`ELEVATED`** (`▓▓▓░░`, burnt orange `#c9783e`)
+  - `F7–F8`: **`HIGH`** (`▓▓▓▓░`, desaturated red `#b84444`)
+  - `F9+`: **`EXTREME`** (`▓▓▓▓▓`, crimson pulse `#d93838`)
+
+---
+
+## 8. ENEMY DISTRIBUTION, ARMOR & AI (`levels.js` + `game.js`)
+
+### Total Enemies per Floor (Sweep Mode)
+| Floor Tier | Difficulty | Sectors | Static Hostiles | Roamers | No-Shoot Civs | Total Hostiles |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **F1 – F2** | `LOW` | 4 – 5 | 4 – 6 | 0 – 1 | 1 – 2 | **4 – 7** |
+| **F3 – F4** | `MODERATE` | 6 – 7 | 7 – 10 | 1 – 2 | 2 | **8 – 12** |
+| **F5 – F6** | `ELEVATED` | 8 – 9 | 10 – 13 | 2 – 3 | 2 – 3 | **12 – 16** |
+| **F7 – F8** | `HIGH` | 9 – 11 | 13 – 17 | 3 – 4 | 3 | **16 – 21** |
+| **F9+** | `EXTREME` | 10 – 12 | 16 – 22 | 4 – 6 | 3 – 4 | **20 – 28** |
+
+### Armor Scaling
+- **F1 – F2:** Unarmored (1 shot rifle/shotgun, 2 shots MP9-S/USP-45; headshots always 1-shot).
+- **F3 – F5:** `~25–35%` light armor (plate carrier tint; absorbs +1 body shot, headshots bypass armor cleanly).
+- **F6+:** `~50%+` armored plus occasional heavy breacher holding tight choke points (darker heavy vest, wider shoulder silhouette, high HP body pool, shotgun/SMG burst).
+
+### Per-Sector Spawn Weights & Fairness Rules
+| Sector Archetype | Hostile Count | Typical Setup | Civilian Chance |
+| :--- | :--- | :--- | :--- |
+| **Lobby / Entry (Spawn)** | **0** | Guaranteed safe on floor start/transition | 0% |
+| **Office / Study** | **1 – 2** (rarely 0) | Corner angle behind desk facing door | ~35% |
+| **Storage / Utility** | **1 – 3** | Tight aisle ambush behind shelving racks | ~10% |
+| **Breakroom / Residential** | **0 – 2** | Tension breaker or risky hostage/civ room | ~45% |
+| **Hallway / Corridor** | **0 – 2** (+ roamers) | Long sightlines; roamers respond to noise | 0% |
+| **Stairwell (Exit)** | **0** (F1–F2) / **0 – 1** (F3+) | Optional landing guard on upper floors | 0% |
+
+- **Empty Room Rule:** Every procedural floor MUST designate at least **1 non-lobby room sector** with `0` hostiles (may hold a civilian or ammo crate) so tension stays unpredictable.
+- **Doorway Safety Cap:** Never spawn more than **1 hostile** with direct line-of-sight to the exact same doorway frame when opened; position additional enemies deeper behind room cover.
+
+### AI Behavior State Machine
+- **States:** `IDLE` (holding angle) → `PATROL` (roamers walking hallway waypoints) → `ALERT` (investigating heard noise radius from unsuppressed gunfire / kicked door) → `TELEGRAPH` (brief visible laser glint / shoulder raise `0.25–0.65s` scaled by AI Difficulty setting & floor tier before firing) → `ENGAGE` (firing controlled bursts with slight spread) → `STUNNED` (when caught behind a kicked door; lowers weapon & sways briefly for `~1.8s`).
+- **Sound Aggro Radius:** Unsuppressed rifles/shotguns echo across multiple sectors alerting roamers immediately; **Suppressed weapons** dramatically shrink aggro radius so stealth room-clearing stays viable.
+
+---
+
+## 9. WORKBENCH / ARMORY SYSTEM (`armory.js`)
+
+Accessible from the Main Menu AND from the **Stairwell Landing Terminal** between floors in Sweep Mode.
+
+### 5 Weapons (6 Core Stats: Damage, Fire Rate, Mag Size, Reload Speed, Recoil/Spread, Noise)
+1. **MP9-S** *(Starter SMG — Free / Owned):* Compact, agile move speed, fast reload, low recoil, moderate damage (2 body shots on unarmored, 1 headshot). Mag `25`.
+2. **M4A1 CQB** *(Carbine — `350 SC`):* Balanced workhorse, high velocity, crisp 1–2 shot downs, slightly slower lean snap in tight frames. Mag `30`.
+3. **M1014 Breacher** *(Semi-Auto Shotgun — `550 SC`):* Multi-pellet close-range devastation, instant door-breach knock-open bonus, tiny mag (`6` shells), slow reload, very loud.
+4. **USP-45 Tac** *(Tactical Sidearm — `220 SC`):* Featherweight fastest move & lean snap, whisper-quiet suppressed profile, compact mag (`12`).
+5. **MK18 Mod 1** *(Endgame SBR — `950 SC`):* Crisp damage, high cyclic rate, tightest attachment synergy, controllable recoil. Mag `30`.
+
+### 4 Attachment Slots (Stats + Live Visual Sprite Changes)
+- **Light Module:**
+  - *Stock Bulb* (Free — balanced angle/reach)
+  - *Tight-Beam Tactical* (`140 SC` — narrower cone, `+35%` hallway throw)
+  - *Flood Lens* (`140 SC` — wider corner-clearing cone, `-18%` max reach)
+  - *High-Lumen Core* (`260 SC` — boosts interior closed-room bounce alpha & reach)
+- **Muzzle:**
+  - *Bare / Flash Hider* (Free — shrinks 360° muzzle flash pop)
+  - *Compensator* (`160 SC` — tighter recoil/spread, louder aggro radius)
+  - *Suppressor* (`240 SC` — cuts sound radius dramatically, slight range drop, tiny flash)
+- **Optic / Laser:**
+  - *Iron Sights* (Free — fastest snap)
+  - *Red Dot* (`130 SC` — tighter first-shot accuracy)
+  - *Green / IR Laser* (`220 SC` — projects thin diegetic laser beam & dot from muzzle inside light cone; excels during `Q`/`E` peeks without emitting room bounce)
+- **Magazine & Internals:**
+  - *Extended Mag* (`150 SC` — `+30%` mag size, slightly slower reload)
+  - *Quick-Pull Mag* (`160 SC` — `-25%` reload duration)
+  - *Hair Trigger / Bolt* (`210 SC` — `+15%` fire rate, subtle lower recoil)
+
+### Incremental Upgrades (Level 1 → 5 per Owned Weapon)
+- **Receiver:** `+Damage` & armor penetration scaling per level.
+- **Barrel:** `+Range` & tighter bullet spread.
+- **Action:** `+Fire rate` & faster tactical/dry reload.
+- **Capacitor:** `+Flashlight reach` & faster recovery after toggling (`G`/Right-Click).
+
+### Live Preview Test Box
+Inside the Workbench overlay, render a live **mini pitch-black test canvas (`~320×220px`)** containing a concrete floor strip, a small cover wall, and a silhouette target. Moving the mouse inside this box aims the player's newly configured operator silhouette, flashlight cone, laser dot, and clicking fires a dry/live Web Audio test shot (muzzle flash, shell casing, recoil) before deploying.
+
+---
+
+## 10. PROCEDURAL WEB AUDIO ENGINE (`audio.js`)
+
+Unlock `AudioContext` cleanly on first user click/key gesture. Include Master Volume gain node and graceful fallback if muted.
+- **Weapon Shots:** Layered filtered noise burst + sharp transient punch + low body thump tuned distinctively per gun (snappy high-pop MP9-S, chunky crack M4A1/MK18, booming wide M1014, crisp light USP-45).
+- **Suppressor Filter:** Low-pass filter + shorter sharp mechanical bolt "thwip" + drastically reduced echo tail.
+- **Spatial Reverb / Room Echo:** Apply subtle delay/feedback impulse difference when firing inside an enclosed room (tighter metallic slapback) vs. open hallway (longer darker tail).
+- **Footsteps & Stairwell Climb:** Quiet filtered thud ticks synced to stride; deeper slow rhythmic concrete steps during the stairwell transition animation.
+- **Shell Casings:** Tiny delayed high-frequency metallic ping/clink ticks shortly after firing.
+- **Doors & Breaches:** Subtle wood/steel hinge creak on quiet `F` open; loud resonant wooden crunch/kick burst on breach.
+- **Feedback:** Crisp muted hitmarker tick, heavier helmet-crack ping on headshots, soft dull thud on armor absorb, unmistakable error buzz on civilian hit, quiet rising ambient heartbeat/breath loop when HP falls below `35%`.
+- **UI & Transition:** Subtle mechanical latch click on Workbench equips/upgrades; quiet tactical chime when stairwell unlocks.
+
+---
+
+## 11. UI SCREENS, HUD & SETTINGS MENU
+
+### Visual Tone
+Crisp military-minimal monospace aesthetic: obsidian panels (`rgba(10, 12, 15, 0.90)`), `1px` hairline borders (`#2c3238`), muted olive/amber tactical accents (`#8a9a6b` / `#c9a24b`), stark off-white primary text (`#e5e7eb`), zero flashy gradients or rounded bubbly buttons.
+
+### Screens
+1. **Title / Main Menu Overlay:** Subtle live dark canvas backdrop showing an idle operator breathing slowly with a gently sweeping flashlight beam across a realistic concrete doorway. Clean buttons: **`SWEEP MODE`**, **`SPEEDRUN MODE`**, **`WORKBENCH`**, **`SETTINGS`**.
+2. **Speedrun Sub-Menu:** Division selector (**Standard Issue** vs **Open Division**), PB time, top-10 local leaderboard table, ghost toggle.
+3. **Workbench Overlay:** Weapon selector rail, live visual stat bars (showing green delta previews before buying/equipping), 4 attachment slot pickers, Lv 1–5 upgrade bars with SC costs, SC balance header, and the live **Pitch-Black Preview Canvas**.
+4. **In-Game HUD (Two Selectable Modes):**
+   - *Minimal (Default):* Top-right quiet readout (`F3 • MODERATE • 4/7` in Sweep; live `00.00s` + split delta in Speedrun). Bottom-right crisp `AMMO / RESERVE` + small HP bar + subtle `[G] LIGHT` icon + sector badge when entering a room (`F3-S2 OFFICE`). Subtle context prompts directly near doors/crates/terminals (`[F] OPEN • [HOLD F] BREACH`).
+   - *Diegetic:* Suppresses corner ammo/health bloat in favor of a whisper-thin curved mag bar and laser-dot feedback right around the cursor/reticle.
+5. **Settings Menu (NO Shadow Persistence Toggle — Hardcore Is Always Locked):**
+   - **Flashlight Beam Width:** `Narrow` / `Standard` / `Wide` (baseline calibration)
+   - **Room Bounce Intensity:** `Subtle (8%)` / `Standard (14%)` / `Bright (22%)`
+   - **Suppression (Standard Issue Speedrun):** `Suppressed` / `Unsuppressed` *(Note: In Sweep Mode & Open Division Speedrun, suppression is determined by the equipped Workbench Muzzle attachment to avoid conflicting state.)*
+   - **AI Reaction Speed:** `Trainee` / `Operator` / `Tier 1`
+   - **HUD Mode:** `Minimal` / `Diegetic`
+   - **Lean Mode (`Q`/`E`):** `Hold` / `Toggle`
+   - **Master Volume:** `0–100%` slider
+   - **Screen Shake:** `0–100%` slider
+   - **Crosshair Style:** `Dot` / `Tight Cross` / `None (Laser/Cone)`
+6. **End / Extraction / Debrief Screen:** Crisp tactical report card showing time/splits/ghost status (Speedrun) OR stories cleared, sectors cleared, hostiles neutralized, clean breaches, civilian penalties, SC earned breakdown, and `RETRY` / `WORKBENCH` / `MAIN MENU`.
+
+---
+
+## 12. `localStorage` DATA SCHEMA (`sector_clear_save`)
+
+Store all persistence safely wrapped in `try/catch` under a single key `"sector_clear_save"` with automatic schema version migration:
+
+```json
+{
+  "version": 1,
+  "credits": 0,
+  "ownedWeapons": ["mp9s"],
+  "ownedAttachments": ["stock_bulb", "flash_hider", "iron_sights", "std_mag"],
+  "weaponLoadouts": {
+    "mp9s": { "light": "stock_bulb", "muzzle": "flash_hider", "optic": "iron_sights", "mag": "std_mag" }
+  },
+  "weaponUpgrades": {
+    "mp9s": { "receiver": 1, "barrel": 1, "action": 1, "capacitor": 1 }
+  },
+  "equippedWeapon": "mp9s",
+  "settings": {
+    "beamWidth": "standard",
+    "bounceIntensity": "standard",
+    "standardSuppression": "suppressed",
+    "aiDifficulty": "operator",
+    "hudMode": "minimal",
+    "leanMode": "hold",
+    "volume": 0.7,
+    "screenShake": 0.6,
+    "crosshair": "dot"
+  },
+  "speedrun": {
+    "standard": { "bestTime": null, "bestSplits": [], "leaderboard": [], "ghost": [] },
+    "open": { "bestTime": null, "bestSplits": [], "leaderboard": [], "ghost": [] }
+  },
+  "sweepStats": {
+    "bestStory": 0,
+    "bestStreak": 0,
+    "totalStories": 0,
+    "totalSectors": 0,
+    "totalHostiles": 0,
+    "totalCleanBreaches": 0
+  }
+}
+```
+
+---
+
+## 13. EXACT RENDERING PIPELINE ORDER (PER FRAME)
+
+Execute these exact passes in order to keep lighting, room bounce, realism, and readability razor sharp:
+1. **World Base Clear:** Fill entire canvas with `#050608` (Hardcore pitch black void).
+2. **Camera Transform:** Apply smooth player-follow + subtle cursor look-ahead + `Q`/`E` lean pan + stairwell zoom + micro screen shake.
+3. **World Offscreen Layer / Clipped Visibility Composition:**
+   - Render visible geometry **strictly through a composite lighting mask** so unlit areas remain mathematically pitch black (`#000000`):
+     - **Mask Source A (Interior Bounce):** Only if `player.insideRoomId !== null` AND `flashlightOn` AND `bounceAlpha > 0`, add soft radial gradient clipped strictly to `currentRoom` rectangle polygon onto the illumination mask at `bounceAlpha` (attenuated slightly near open/breached doors and modifier settings).
+     - **Mask Source B (Flashlight Cone):** If `flashlightOn`, add full-strength 2D raycasted visibility polygon from (leaned) muzzle position using dual hot-spot + spill gradient.
+     - **Mask Source C (Muzzle Flash & Enemy Flashes):** Add brief `~0.08s` radial flash polygons around firing barrels.
+   - Draw inside lit mask in depth order:
+     1. Procedural floor textures per sector (`concrete`, `carpet`, `tile`, `wood`, `hazard`).
+     2. Persistent decals (bullet holes, wood splinters, brass shell casings).
+     3. Soft `6–10px` AO drop shadows along base of walls, furniture, and doors.
+     4. Room props (desks, monitors, shelves, crates, counters, stairwell treads, workbench terminal).
+     5. Hinged doors (swing angle animated smoothly).
+     6. Entities (hostiles with armor tint, civilians with raised hands, player operator with dynamic equipped weapon & planted-boot lean animation).
+     7. 2.5D extruded walls (`#1f2328` outer rim + `#5d646b` lighter top cap).
+     8. Subtle drifting dust motes (inside direct flashlight cone only).
+4. **Additive World FX (Above Mask, Below UI):**
+   - Bright orange muzzle flashes, fast bullet tracer streaks, plaster dust puffs, subtle diegetic green/IR laser line & dot (clipped to solid walls/enemies), enemy telegraph glint.
+   - Faint translucent cyan PB ghost flashlight cone (Speedrun Mode only, rendered very softly so it guides pacing without lighting hidden geometry).
+5. **World Context Prompts & Minimal Reticle:** Faint `[F] OPEN` / `[HOLD F] BREACH` / `[F] WORKBENCH` tag near interactables (only when inside lit range or very close) + selected crosshair / diegetic ammo arc.
+6. **Stairwell Transition / Vignette / HUD:** Subtle dark edge vignette during play; during floor transition run the smooth camera zoom + pitch-black stencil card sequence cleanly over top.
+
+---
+
+## 14. DELIVERY & SELF-CHECK REQUIREMENTS
+
+Before outputting your final files:
+1. Deliver **all 8 complete files** clearly labeled with their exact filenames (`index.html`, `style.css`, `textures.js`, `audio.js`, `armory.js`, `levels.js`, `lighting.js`, `game.js`).
+2. Confirm zero syntax errors, zero undefined global references, zero overlapping doorway props (verify the `48px` doorway clearance rule in `levels.js`), and zero stuck-in-wall spawn positions.
+3. Verify the **critical Hardcore bounce invariant**: standing outside a room and pressing `Q` or `E` shifts the raycast muzzle cone into the room while keeping `player.insideRoomId === null` so **room bounce stays strictly `0`**. Stepping the player body center past the `10px` inset smoothly activates bounce clipped strictly to that room only.
+4. Verify **every button and menu works end-to-end**: Title → Speedrun (both divisions + ghost replay + instant `Space` restart) → Sweep (procedural floor clearing → stairwell unlock → smooth ~2.2s floor card transition → Floor 2+ scaling) → Workbench (live preview test box + buy/equip/upgrade + `localStorage` save) → Settings (live updates with no Shadow Persistence toggle).
+5. Verify responsiveness across standard desktop viewports (`1280×720` through `4K`) and clean crisp scaling on resize.

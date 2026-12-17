@@ -1,0 +1,6 @@
+{
+  "name": "SECTOR CLEAR",
+  "description": "Gritty top-down tactical CQB shooter with 2D raycasted flashlight-only visibility, permanent Hardcore darkness, Speedrun and procedural multi-story Sweep modes, and a full Gunsmith Workbench.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
