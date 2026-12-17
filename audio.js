@@ -351,23 +351,93 @@
       noise.stop(now + 0.27);
     }
 
-    playReload(isDry) {
+    playReload(isDry, totalDuration) {
       if (!this._ready()) return;
       const now = this.ctx.currentTime;
-      const clicks = isDry ? [0.02, 0.26, 0.56] : [0.02, 0.24];
-      clicks.forEach((offset, idx) => {
-        const t = now + offset;
+      const dur = Math.max(0.6, totalDuration || (isDry ? 1.7 : 1.15));
+      // Mag release click, fresh mag seat thump, and (dry only) heavy bolt/slide rack near end
+      const stages = isDry
+        ? [
+            { t: 0.05, hz: 760, endHz: 280, gain: 0.08, type: 'square', len: 0.036 },
+            { t: dur * 0.44, hz: 540, endHz: 210, gain: 0.11, type: 'triangle', len: 0.048 },
+            { t: dur * 0.74, hz: 1380, endHz: 420, gain: 0.12, type: 'square', len: 0.042 },
+            { t: dur * 0.84, hz: 1120, endHz: 320, gain: 0.13, type: 'sawtooth', len: 0.052 },
+          ]
+        : [
+            { t: 0.05, hz: 820, endHz: 310, gain: 0.075, type: 'square', len: 0.032 },
+            { t: dur * 0.56, hz: 620, endHz: 240, gain: 0.105, type: 'triangle', len: 0.045 },
+          ];
+      stages.forEach((st) => {
+        const t = now + st.t;
         const osc = this.ctx.createOscillator();
-        osc.type = 'square';
-        osc.frequency.setValueAtTime(idx === 2 ? 1280 : 780 + idx * 240, t);
-        osc.frequency.exponentialRampToValueAtTime(260, t + 0.032);
+        osc.type = st.type;
+        osc.frequency.setValueAtTime(st.hz, t);
+        osc.frequency.exponentialRampToValueAtTime(st.endHz, t + st.len);
         const g = this.ctx.createGain();
-        g.gain.setValueAtTime(0.08, t);
-        g.gain.exponentialRampToValueAtTime(0.001, t + 0.038);
+        g.gain.setValueAtTime(st.gain, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + st.len + 0.008);
         osc.connect(g);
         g.connect(this.master);
         osc.start(t);
-        osc.stop(t + 0.042);
+        osc.stop(t + st.len + 0.012);
+      });
+    }
+
+    playLowAmmoCue(remaining, threshold) {
+      if (!this._ready()) return;
+      const now = this.ctx.currentTime + 0.014;
+      const urgency = 1 - Math.min(1, Math.max(0, (remaining - 1) / Math.max(1, threshold)));
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      const baseHz = 1850 + urgency * 750;
+      osc.frequency.setValueAtTime(baseHz, now);
+      osc.frequency.exponentialRampToValueAtTime(baseHz * 0.62, now + 0.032);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.042 + urgency * 0.04, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.038);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.042);
+    }
+
+    playSlideLock() {
+      if (!this._ready()) return;
+      const now = this.ctx.currentTime + 0.018;
+      // Distinct metallic bolt/slide lock-back ping on final round
+      const osc = this.ctx.createOscillator();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(2450, now);
+      osc.frequency.exponentialRampToValueAtTime(840, now + 0.036);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.11, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.05);
+    }
+
+    playMagCheck() {
+      if (!this._ready()) return;
+      const now = this.ctx.currentTime;
+      // Quiet tactile mag-unseat and re-seat clicks
+      [
+        { offset: 0.01, hz: 920, end: 420, gain: 0.055 },
+        { offset: 0.22, hz: 680, end: 290, gain: 0.075 },
+      ].forEach((c) => {
+        const t = now + c.offset;
+        const osc = this.ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(c.hz, t);
+        osc.frequency.exponentialRampToValueAtTime(c.end, t + 0.028);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(c.gain, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.034);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(t);
+        osc.stop(t + 0.038);
       });
     }
 
@@ -385,6 +455,63 @@
       g.connect(this.master);
       osc.start(now);
       osc.stop(now + 0.03);
+    }
+
+    playGlassShatter() {
+      if (!this._ready()) return;
+      const now = this.ctx.currentTime;
+
+      // Crisp high-frequency glass crash transient
+      const noise = this._noiseNode(0.24);
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2800, now);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.001, now);
+      ng.gain.linearRampToValueAtTime(0.32, now + 0.005);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      noise.connect(hp);
+      hp.connect(ng);
+      ng.connect(this.master);
+      noise.start(now);
+      noise.stop(now + 0.24);
+
+      // Cascading crystalline glass shards hitting floor
+      for (let i = 0; i < 7; i++) {
+        const t = now + 0.015 + i * 0.028 + Math.random() * 0.02;
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        const hz = 2900 + Math.random() * 3400;
+        osc.frequency.setValueAtTime(hz, t);
+        osc.frequency.exponentialRampToValueAtTime(hz * 0.78, t + 0.045);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.045 * (1 - i * 0.1), t + 0.003);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(t);
+        osc.stop(t + 0.06);
+      }
+    }
+
+    playWallPenetrate(material) {
+      if (!this._ready()) return;
+      const now = this.ctx.currentTime;
+      const isWood = material === 'wood';
+      const noise = this._noiseNode(0.09);
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(isWood ? 1150 : 680, now);
+      bp.Q.value = 1.4;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.11, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      noise.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.master);
+      noise.start(now);
+      noise.stop(now + 0.09);
     }
 
     playLightClick(turningOn) {

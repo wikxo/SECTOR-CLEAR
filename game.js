@@ -728,25 +728,112 @@
 
   function drawWalls25D(ctx, walls) {
     if (!walls) return;
-    // Outer thick dark structural base
-    ctx.fillStyle = '#1f2328';
+    // Outer structural base: reinforced concrete (dark steel slate) vs interior drywall (warm gypsum)
     for (let i = 0; i < walls.length; i++) {
       const w = walls[i];
+      const isDrywall = w.material === 'drywall';
+      ctx.fillStyle = isDrywall ? '#2c2b29' : '#1b1f25';
       ctx.fillRect(w.x, w.y, w.w, w.h);
     }
-    // Inset lighter top cap bevel
-    ctx.fillStyle = '#5d646b';
+    // Inset top cap bevel (distinct light plaster tone on shootable drywall vs dark masonry concrete)
     for (let i = 0; i < walls.length; i++) {
       const w = walls[i];
       if (w.w > 4 && w.h > 4) {
+        const isDrywall = w.material === 'drywall';
+        ctx.fillStyle = isDrywall ? '#7c766c' : '#4a525c';
         ctx.fillRect(w.x + 2, w.y + 2, w.w - 4, w.h - 4);
+        // Subtle drywall panel seam ticks every 36px so shootable partitions are visually readable
+        if (isDrywall) {
+          ctx.fillStyle = 'rgba(26, 24, 22, 0.34)';
+          if (w.w >= w.h) {
+            for (let sx = w.x + 28; sx < w.x + w.w - 12; sx += 36) {
+              ctx.fillRect(sx, w.y + 2, 1.2, w.h - 4);
+            }
+          } else {
+            for (let sy = w.y + 28; sy < w.y + w.h - 12; sy += 36) {
+              ctx.fillRect(w.x + 2, sy, w.w - 4, 1.2);
+            }
+          }
+        }
       }
     }
     // Crisp top-left edge catch light
-    ctx.fillStyle = 'rgba(180, 190, 200, 0.16)';
     for (let i = 0; i < walls.length; i++) {
       const w = walls[i];
+      ctx.fillStyle = w.material === 'drywall' ? 'rgba(226, 218, 204, 0.22)' : 'rgba(170, 184, 198, 0.14)';
       ctx.fillRect(w.x + 2, w.y + 2, Math.max(0, w.w - 4), 1.5);
+    }
+  }
+
+  function drawGlassWindows(ctx, glassPanes) {
+    if (!glassPanes || !glassPanes.length) return;
+    for (let i = 0; i < glassPanes.length; i++) {
+      const g = glassPanes[i];
+      const isH = g.orientation === 'H';
+      ctx.save();
+      // Aluminum window frame end-jamb mullions
+      ctx.fillStyle = '#363f48';
+      if (isH) {
+        ctx.fillRect(g.x - 1, g.cy - 4, 4, 8);
+        ctx.fillRect(g.x + g.w - 3, g.cy - 4, 4, 8);
+        // Low sill line
+        ctx.fillStyle = 'rgba(54, 63, 72, 0.55)';
+        ctx.fillRect(g.x + 3, g.cy - 2.5, g.w - 6, 5);
+      } else {
+        ctx.fillRect(g.cx - 4, g.y - 1, 8, 4);
+        ctx.fillRect(g.cx - 4, g.y + g.h - 3, 8, 4);
+        ctx.fillStyle = 'rgba(54, 63, 72, 0.55)';
+        ctx.fillRect(g.cx - 2.5, g.y + 3, 5, g.h - 6);
+      }
+
+      if (g.intact) {
+        // Tempered cyan-tinted glass sheet + crisp specular glint
+        ctx.fillStyle = 'rgba(142, 214, 238, 0.36)';
+        if (isH) {
+          ctx.fillRect(g.x + 2, g.cy - 2, g.w - 4, 4);
+          ctx.strokeStyle = 'rgba(220, 246, 255, 0.72)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(g.x + 6, g.cy - 0.5);
+          ctx.lineTo(g.x + g.w * 0.45, g.cy - 0.5);
+          ctx.moveTo(g.x + g.w * 0.62, g.cy + 0.5);
+          ctx.lineTo(g.x + g.w - 6, g.cy + 0.5);
+          ctx.stroke();
+        } else {
+          ctx.fillRect(g.cx - 2, g.y + 2, 4, g.h - 4);
+          ctx.strokeStyle = 'rgba(220, 246, 255, 0.72)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(g.cx - 0.5, g.y + 6);
+          ctx.lineTo(g.cx - 0.5, g.y + g.h * 0.45);
+          ctx.moveTo(g.cx + 0.5, g.y + g.h * 0.62);
+          ctx.lineTo(g.cx + 0.5, g.y + g.h - 6);
+          ctx.stroke();
+        }
+      } else {
+        // Shattered window frame: tiny jagged glass teeth along the jambs
+        ctx.fillStyle = 'rgba(186, 232, 246, 0.65)';
+        if (isH) {
+          ctx.beginPath();
+          ctx.moveTo(g.x + 3, g.cy - 2);
+          ctx.lineTo(g.x + 9, g.cy);
+          ctx.lineTo(g.x + 3, g.cy + 2);
+          ctx.moveTo(g.x + g.w - 3, g.cy - 2);
+          ctx.lineTo(g.x + g.w - 9, g.cy + 0.5);
+          ctx.lineTo(g.x + g.w - 3, g.cy + 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(g.cx - 2, g.y + 3);
+          ctx.lineTo(g.cx, g.y + 9);
+          ctx.lineTo(g.cx + 2, g.y + 3);
+          ctx.moveTo(g.cx - 2, g.y + g.h - 3);
+          ctx.lineTo(g.cx + 0.5, g.y + g.h - 9);
+          ctx.lineTo(g.cx + 2, g.y + g.h - 3);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
     }
   }
 
@@ -1288,9 +1375,12 @@
       });
       document.getElementById('btn-debrief-retry').addEventListener('click', (e) => {
         e.currentTarget.blur();
-        if (this.mode !== 'speedrun') return;
         SC.Audio.playUiClick(true);
-        this.startSpeedrun(this.speedrunDivision);
+        if (this.mode === 'speedrun') {
+          this.startSpeedrun(this.speedrunDivision);
+        } else if (this.mode === 'sweep') {
+          this.startSweep();
+        }
       });
 
       // Transition card click-to-skip after 0.6s
@@ -1394,6 +1484,8 @@
           this._toggleFlashlight();
         } else if (code === 'KeyR') {
           this._startReload();
+        } else if (code === 'KeyT') {
+          this._performMagCheck();
         } else if (code === 'KeyM') {
           SC.Audio.setMuted(!SC.Audio.muted);
           this.dom.iconMuteWaves.style.opacity = SC.Audio.muted ? '0.2' : '1';
@@ -2120,11 +2212,14 @@
         hp: clamp(hp, 1, 100),
         maxHp: 100,
         hpGhost: clamp(hp, 1, 100),
-        ammo: carryAmmo ? Math.min(this.weaponStats.magSize, carryAmmo.ammo) : this.weaponStats.magSize,
+        ammo: carryAmmo ? Math.min(this.weaponStats.magSize + 1, carryAmmo.ammo) : this.weaponStats.magSize,
         reserve: carryAmmo ? carryAmmo.reserve : fullReserve,
         reloading: false,
+        reloadIsDry: false,
         reloadTimer: 0,
         reloadTotal: 1,
+        magCheckTimer: 0,
+        magCheckDisplayTimer: 0,
         fireCooldown: 0,
         recoilOffset: 0,
         strideDist: 0,
@@ -2165,14 +2260,30 @@
 
     _startReload() {
       const p = this.player;
-      if (!p || p.reloading) return;
-      if (p.ammo >= this.weaponStats.magSize || p.reserve <= 0) return;
-      const isDry = p.ammo === 0;
+      const ws = this.weaponStats;
+      if (!p || !ws || p.reloading) return;
+      const plan = SC.Armory.computeReloadPlan(p.ammo, p.reserve, ws.magSize, ws.tacReload, ws.dryReload);
+      if (!plan) {
+        if (p.reserve <= 0 && p.ammo === 0) {
+          this._showToast('NO RESERVE AMMO', 'danger');
+        }
+        return;
+      }
       p.reloading = true;
-      p.reloadTotal = isDry ? this.weaponStats.dryReload : this.weaponStats.tacReload;
-      p.reloadTimer = p.reloadTotal;
-      SC.Audio.playReload(isDry);
-      this._showToast(isDry ? 'DRY RELOAD' : 'TACTICAL RELOAD', 'normal');
+      p.reloadIsDry = plan.isDry;
+      p.reloadTotal = plan.duration;
+      p.reloadTimer = plan.duration;
+      p.magCheckTimer = 0;
+      SC.Audio.playReload(plan.isDry, plan.duration);
+      this._showToast(plan.isDry ? 'DRY RELOAD · RACK BOLT' : 'TACTICAL RELOAD · +1', 'normal');
+    }
+
+    _performMagCheck() {
+      const p = this.player;
+      if (!p || p.reloading) return;
+      p.magCheckTimer = 0.36;
+      p.magCheckDisplayTimer = 2.3;
+      SC.Audio.playMagCheck();
     }
 
     _isPlayerOnUnlockedLanding() {
@@ -2366,7 +2477,10 @@
       const perpX = -Math.sin(p.angle);
       const perpY = Math.cos(p.angle);
       const leanDist = this.leanAmount * 18; // ~16-20px lateral shift around doorframe
-      const segs = opaqueSegments || SC.Lighting.collectOpaqueSegments(this.level);
+      const segs = SC.Ballistics.collectBallisticSegments(
+        this.level,
+        opaqueSegments || SC.Lighting.collectOpaqueSegments(this.level)
+      );
       return SC.Lighting.clampMuzzleOrigin(
         p.x,
         p.y,
@@ -2385,10 +2499,14 @@
       if (p.ammo <= 0) {
         if (this.mouseJustPressed) {
           SC.Audio.playDryFire();
+          p.magCheckDisplayTimer = Math.max(p.magCheckDisplayTimer || 0, 1.4);
           this._startReload();
         }
         return;
       }
+
+      // Firing immediately interrupts any mag-check gesture so you're never locked out
+      p.magCheckTimer = 0;
 
       if (this.mode === 'speedrun' && !this.srStarted) {
         this.srStarted = true;
@@ -2401,6 +2519,14 @@
 
       const origin = this._computePlayerMuzzleOrigin(opaqueSegments);
       SC.Audio.playWeaponShot(ws.weaponId, ws.suppressed, p.insideRoom !== null, 1.0);
+
+      // Tactile low-ammo spring cue & final-round metallic slide/bolt lock-back
+      if (p.ammo === 0) {
+        SC.Audio.playSlideLock();
+        p.magCheckDisplayTimer = Math.max(p.magCheckDisplayTimer || 0, 1.35);
+      } else if (SC.Armory.isLowAmmoThreshold(p.ammo, ws.magSize)) {
+        SC.Audio.playLowAmmoCue(p.ammo, Math.max(2, Math.ceil(ws.magSize * 0.25)));
+      }
 
       // Brief ~0.08s 360-degree muzzle flash polygon (shrunk by Flash Hider / Suppressor)
       const flashRadius = 115 * ws.flashScale;
@@ -2429,75 +2555,129 @@
       this._alertEnemiesByNoise(origin.torsoX, origin.torsoY, ws.noise, true, opaqueSegments);
 
       let anyHit = false;
+      let playedPenSound = false;
       this.srShotsFired++;
+      const ballisticSegments = SC.Ballistics.collectBallisticSegments(this.level, opaqueSegments);
 
       for (let pellet = 0; pellet < ws.pellets; pellet++) {
         const shotAngle = p.angle + (Math.random() - 0.5) * ws.spread;
         const dx = Math.cos(shotAngle);
         const dy = Math.sin(shotAngle);
-        const wallHit = SC.Lighting.castRay(origin.muzzleX, origin.muzzleY, shotAngle, ws.range, opaqueSegments);
-        let bestT = wallHit.dist;
-        let hitKind = wallHit.hit ? 'wall' : 'none';
-        let hitTarget = null;
-        let isHeadshot = false;
+        const trace = SC.Ballistics.tracePenetratingRay(
+          origin.muzzleX,
+          origin.muzzleY,
+          shotAngle,
+          ws.range,
+          ws.damage,
+          ws.penPower || 1.1,
+          ballisticSegments
+        );
 
-        // Check M1014 Breacher instant door-breach knock-open bonus
-        if (ws.breachBonus && wallHit.segment && wallHit.segment.kind === 'door' && wallHit.dist < 110) {
-          const d = wallHit.segment.doorRef;
-          if (d && !d.isOpen && (!d.lockedStairwell || this.level.stairwellUnlocked)) {
-            this._breachDoor(d, 1);
+        for (let sIdx = 0; sIdx < trace.segments.length; sIdx++) {
+          const seg = trace.segments[sIdx];
+          let bestT = seg.dist;
+          let hitKind = seg.impact ? 'barrier' : 'none';
+          let hitTarget = null;
+          let isHeadshot = false;
+
+          // Check Hostiles along this ray segment
+          for (const e of this.level.enemies) {
+            if (!e.alive) continue;
+            const bodyR = e.heavy ? 16 : 13.5;
+            const t = rayCircleIntersect(seg.x1, seg.y1, dx, dy, e.x, e.y, bodyR, bestT);
+            if (t !== null && t < bestT) {
+              bestT = t;
+              hitKind = 'enemy';
+              hitTarget = e;
+              const hx = seg.x1 + dx * t;
+              const hy = seg.y1 + dy * t;
+              const perpDist = Math.abs((e.x - seg.x1) * dy - (e.y - seg.y1) * dx);
+              isHeadshot = perpDist <= 7.0 || Math.hypot(hx - e.x, hy - e.y) <= 7.5;
+            }
           }
-        }
 
-        // Check Hostiles
-        for (const e of this.level.enemies) {
-          if (!e.alive) continue;
-          const bodyR = e.heavy ? 16 : 13.5;
-          const t = rayCircleIntersect(origin.muzzleX, origin.muzzleY, dx, dy, e.x, e.y, bodyR, bestT);
-          if (t !== null && t < bestT) {
-            bestT = t;
-            hitKind = 'enemy';
-            hitTarget = e;
-            // Precision Headshot Rule: impact within ~7px radius of helmet center
-            const hx = origin.muzzleX + dx * t;
-            const hy = origin.muzzleY + dy * t;
-            const perpDist = Math.abs((e.x - origin.muzzleX) * dy - (e.y - origin.muzzleY) * dx);
-            isHeadshot = perpDist <= 7.0 || Math.hypot(hx - e.x, hy - e.y) <= 7.5;
+          // Check No-Shoot Civilians along this ray segment
+          for (const c of this.level.civilians) {
+            if (!c.alive) continue;
+            const t = rayCircleIntersect(seg.x1, seg.y1, dx, dy, c.x, c.y, 12.5, bestT);
+            if (t !== null && t < bestT) {
+              bestT = t;
+              hitKind = 'civilian';
+              hitTarget = c;
+            }
           }
-        }
 
-        // Check No-Shoot Civilians
-        for (const c of this.level.civilians) {
-          if (!c.alive) continue;
-          const t = rayCircleIntersect(origin.muzzleX, origin.muzzleY, dx, dy, c.x, c.y, 12.5, bestT);
-          if (t !== null && t < bestT) {
-            bestT = t;
-            hitKind = 'civilian';
-            hitTarget = c;
+          const endX = seg.x1 + dx * bestT;
+          const endY = seg.y1 + dy * bestT;
+          this.tracers.push({
+            x1: seg.x1,
+            y1: seg.y1,
+            x2: endX,
+            y2: endY,
+            life: seg.penetratedCount > 0 ? 0.048 : 0.06,
+            isEnemy: false,
+            penetrated: seg.penetratedCount > 0,
+          });
+
+          if (hitKind === 'enemy' && hitTarget) {
+            anyHit = true;
+            this._applyDamageToEnemy(hitTarget, seg.damage, ws.armorPen, isHeadshot, shotAngle, seg.penetratedCount > 0);
+            break;
+          } else if (hitKind === 'civilian' && hitTarget) {
+            this._handleCivilianHit(hitTarget, shotAngle);
+            break;
+          } else if (seg.impact) {
+            const imp = seg.impact;
+            // M1014 Breacher shotgun knocks closed wooden/un-locked doors open at close range
+            if (ws.breachBonus && imp.doorRef && imp.dist < 110) {
+              const d = imp.doorRef;
+              if (d && !d.isOpen && (!d.lockedStairwell || this.level.stairwellUnlocked)) {
+                this._breachDoor(d, 1);
+              }
+            }
+
+            if (imp.glassRef && imp.glassRef.intact) {
+              this._shatterGlassPane(imp.glassRef, shotAngle, opaqueSegments);
+            } else if (imp.penetrated) {
+              SC.Textures.stampBulletMark(this.decals, imp.x, imp.y, shotAngle);
+              const dustCol = imp.material === 'wood' ? '#8c6f4e' : '#d2cec4';
+              this._spawnParticles(imp.x, imp.y, shotAngle + Math.PI, 4, dustCol, 90, 0.24);
+              if (seg.exitImpact) {
+                SC.Textures.stampBulletMark(this.decals, seg.exitImpact.x, seg.exitImpact.y, shotAngle);
+                this._spawnParticles(seg.exitImpact.x, seg.exitImpact.y, shotAngle, 6, dustCol, 125, 0.28);
+              } else if (imp.material === 'wood') {
+                SC.Textures.stampWoodSplinters(this.decals, imp.x, imp.y, shotAngle, 3);
+                this._spawnParticles(imp.x, imp.y, shotAngle, 5, '#8c6f4e', 120, 0.26);
+              }
+              if (!playedPenSound) {
+                playedPenSound = true;
+                SC.Audio.playWallPenetrate(imp.material);
+              }
+            } else {
+              SC.Textures.stampBulletMark(this.decals, imp.x, imp.y, shotAngle);
+              this._spawnParticles(imp.x, imp.y, shotAngle + Math.PI, 4, '#a6adb4', 95, 0.22);
+            }
           }
-        }
-
-        const endX = origin.muzzleX + dx * bestT;
-        const endY = origin.muzzleY + dy * bestT;
-        this.tracers.push({ x1: origin.muzzleX, y1: origin.muzzleY, x2: endX, y2: endY, life: 0.06, isEnemy: false });
-
-        if (hitKind === 'wall') {
-          SC.Textures.stampBulletMark(this.decals, endX, endY, shotAngle);
-          this._spawnParticles(endX, endY, shotAngle + Math.PI, 4, '#a6adb4', 95, 0.22);
-        } else if (hitKind === 'enemy' && hitTarget) {
-          anyHit = true;
-          this._applyDamageToEnemy(hitTarget, ws.damage, ws.armorPen, isHeadshot, shotAngle);
-        } else if (hitKind === 'civilian' && hitTarget) {
-          this._handleCivilianHit(hitTarget, shotAngle);
         }
       }
 
       if (anyHit) this.srShotsHit++;
     }
 
-    _applyDamageToEnemy(e, rawDamage, armorPen, isHeadshot, shotAngle) {
+    _shatterGlassPane(glass, impactAngle, opaqueSegments) {
+      if (!glass || !glass.intact) return;
+      glass.intact = false;
+      SC.Audio.playGlassShatter();
+      SC.Textures.stampGlassShards(this.decals, glass.cx, glass.cy, impactAngle, 14);
+      this._spawnParticles(glass.cx, glass.cy, impactAngle, 14, '#bce8f7', 165, 0.36);
+      this._spawnParticles(glass.cx, glass.cy, impactAngle + Math.PI, 6, '#e0f6ff', 105, 0.28);
+      // Shattering glass creates localized noise that alerts nearby rooms
+      this._alertEnemiesByNoise(glass.cx, glass.cy, 280, false, opaqueSegments);
+    }
+
+    _applyDamageToEnemy(e, rawDamage, armorPen, isHeadshot, shotAngle, viaWallBang) {
       let dmg = rawDamage;
-      let feedback = 'normal';
+      let feedback = viaWallBang ? 'armor' : 'normal';
 
       if (isHeadshot) {
         // Headshots bypass light armor cleanly & reward tight angles
@@ -2514,6 +2694,9 @@
       if (e.state !== 'STUNNED') {
         e.state = 'ENGAGE';
         e.alertTarget = { x: this.player.x, y: this.player.y, timer: 4.0 };
+      }
+      if (e.hp <= 0 && viaWallBang) {
+        this._showToast('WALL-BANG NEUTRALIZATION', 'success');
       }
 
       this.hitMarkerTimer = 0.14;
@@ -2919,37 +3102,53 @@
       const pellets = e.weapon === 'm1014' ? 4 : 1;
       const spread = e.weapon === 'm1014' ? 0.18 : 0.095;
       const dmgPerPellet = e.weapon === 'm1014' ? 11 : e.weapon === 'm4a1' ? 18 : 13;
+      const enemyPen = e.weapon === 'm4a1' ? 1.15 : 0.55;
+      const ballisticSegments = SC.Ballistics.collectBallisticSegments(this.level, opaqueSegments);
 
       for (let i = 0; i < pellets; i++) {
         const ang = e.angle + (Math.random() - 0.5) * spread;
         const dx = Math.cos(ang);
         const dy = Math.sin(ang);
-        const wallHit = SC.Lighting.castRay(mx, my, ang, 460, opaqueSegments);
-        const tPlayer = rayCircleIntersect(mx, my, dx, dy, p.x, p.y, p.radius, wallHit.dist);
-        const endDist = tPlayer != null ? tPlayer : wallHit.dist;
-        const endX = mx + dx * endDist;
-        const endY = my + dy * endDist;
+        const trace = SC.Ballistics.tracePenetratingRay(mx, my, ang, 460, dmgPerPellet, enemyPen, ballisticSegments);
 
-        this.tracers.push({ x1: mx, y1: my, x2: endX, y2: endY, life: 0.065, isEnemy: true });
+        for (let sIdx = 0; sIdx < trace.segments.length; sIdx++) {
+          const seg = trace.segments[sIdx];
+          const tPlayer = rayCircleIntersect(seg.x1, seg.y1, dx, dy, p.x, p.y, p.radius, seg.dist);
+          const endDist = tPlayer != null ? tPlayer : seg.dist;
+          const endX = seg.x1 + dx * endDist;
+          const endY = seg.y1 + dy * endDist;
 
-        if (tPlayer != null) {
-          p.hp = Math.max(0, p.hp - dmgPerPellet);
-          this.camera.shakeTrauma = Math.min(1, this.camera.shakeTrauma + 0.35);
-          SC.Audio.playPlayerHurt();
-          this._spawnParticles(p.x, p.y, ang, 6, '#8b2929', 95, 0.24);
-          if (p.hp <= 0) {
-            if (this.mode === 'speedrun') {
-              this._showToast('OPERATOR DOWN — RESTARTING KILLHOUSE', 'danger');
-              this.startSpeedrun(this.speedrunDivision);
-              return;
+          this.tracers.push({ x1: seg.x1, y1: seg.y1, x2: endX, y2: endY, life: 0.065, isEnemy: true });
+
+          if (tPlayer != null) {
+            p.hp = Math.max(0, p.hp - seg.damage);
+            this.camera.shakeTrauma = Math.min(1, this.camera.shakeTrauma + 0.35);
+            SC.Audio.playPlayerHurt();
+            this._spawnParticles(p.x, p.y, ang, 6, '#8b2929', 95, 0.24);
+            if (p.hp <= 0) {
+              if (this.mode === 'speedrun') {
+                this._showToast('OPERATOR DOWN — RESTARTING KILLHOUSE', 'danger');
+                this.startSpeedrun(this.speedrunDivision);
+                return;
+              } else {
+                this._finishSweepRun('kia');
+                return;
+              }
+            }
+            break;
+          } else if (seg.impact) {
+            const imp = seg.impact;
+            if (imp.glassRef && imp.glassRef.intact) {
+              this._shatterGlassPane(imp.glassRef, ang, opaqueSegments);
             } else {
-              this._finishSweepRun('kia');
-              return;
+              SC.Textures.stampBulletMark(this.decals, imp.x, imp.y, ang);
+              this._spawnParticles(imp.x, imp.y, ang + Math.PI, 3, '#9ba3ab', 80, 0.18);
+              if (seg.exitImpact) {
+                SC.Textures.stampBulletMark(this.decals, seg.exitImpact.x, seg.exitImpact.y, ang);
+                this._spawnParticles(seg.exitImpact.x, seg.exitImpact.y, ang, 4, '#d2cec4', 100, 0.22);
+              }
             }
           }
-        } else if (wallHit.hit) {
-          SC.Textures.stampBulletMark(this.decals, endX, endY, ang);
-          this._spawnParticles(endX, endY, ang + Math.PI, 3, '#9ba3ab', 80, 0.18);
         }
       }
     }
@@ -2958,6 +3157,11 @@
       if (!this.level) return;
       for (const w of this.level.walls) {
         resolveCircleRect(ent, radius, w);
+      }
+      if (this.level.glassPanes) {
+        for (const g of this.level.glassPanes) {
+          resolveCircleRect(ent, radius, g);
+        }
       }
       for (const p of this.level.props) {
         if (!p.solid) continue;
@@ -3115,6 +3319,7 @@
       this.dom.debriefSubtitle.textContent = `${div.toUpperCase()} DIVISION · ${this.weaponStats.name}`;
       this.dom.debriefBadge.textContent = `+${scGain} SC`;
       this.dom.btnDebriefWb.classList.remove('hidden');
+      this.dom.btnDebriefRetry.textContent = 'RETRY';
       this.dom.btnDebriefRetry.classList.remove('hidden');
       this.dom.btnDebriefMenu.classList.remove('btn-primary');
       this.dom.btnDebriefMenu.classList.add('btn-ghost');
@@ -3174,10 +3379,17 @@
       const netSc = run.creditsEarned - run.creditsFined;
       this.dom.debriefBadge.textContent = `${netSc >= 0 ? '+' : ''}${netSc} SC`;
       this.dom.btnDebriefWb.classList.remove('hidden');
-      // Sweep Mode: no Retry — every run starts fresh from Main Menu Floor 1
-      this.dom.btnDebriefRetry.classList.add('hidden');
-      this.dom.btnDebriefMenu.classList.remove('btn-ghost');
-      this.dom.btnDebriefMenu.classList.add('btn-primary');
+      if (outcome === 'kia') {
+        // Sweep Mode KIA: allow instant retry from Floor 1
+        this.dom.btnDebriefRetry.textContent = 'RETRY FROM F1';
+        this.dom.btnDebriefRetry.classList.remove('hidden');
+        this.dom.btnDebriefMenu.classList.remove('btn-primary');
+        this.dom.btnDebriefMenu.classList.add('btn-ghost');
+      } else {
+        this.dom.btnDebriefRetry.classList.add('hidden');
+        this.dom.btnDebriefMenu.classList.remove('btn-ghost');
+        this.dom.btnDebriefMenu.classList.add('btn-primary');
+      }
 
       this.dom.debriefMetrics.innerHTML =
         `<div class="metric-cell"><div class="metric-label">STORIES CLEARED</div><div class="metric-value">${run.storiesCleared}</div></div>` +
@@ -3279,14 +3491,17 @@
       if (p.flashlightOn && p.capacitor < 1) {
         p.capacitor = Math.min(1, p.capacitor + ws.capacitorRecharge * dt);
       }
+      if (p.magCheckTimer > 0) p.magCheckTimer = Math.max(0, p.magCheckTimer - dt);
+      if (p.magCheckDisplayTimer > 0) p.magCheckDisplayTimer = Math.max(0, p.magCheckDisplayTimer - dt);
       if (p.reloading) {
         p.reloadTimer -= dt;
         if (p.reloadTimer <= 0) {
-          const need = ws.magSize - p.ammo;
-          const load = Math.min(need, p.reserve);
-          p.ammo += load;
-          p.reserve -= load;
+          const res = SC.Armory.applyReloadResult(p.ammo, p.reserve, ws.magSize, p.reloadIsDry);
+          p.ammo = res.ammo;
+          p.reserve = res.reserve;
           p.reloading = false;
+          p.reloadIsDry = false;
+          p.magCheckDisplayTimer = Math.max(p.magCheckDisplayTimer || 0, 1.15);
         }
       }
 
@@ -3470,10 +3685,14 @@
       }
 
       // Bottom-right Minimal HUD elements
-      this.dom.hudWeaponTag.textContent = p.reloading ? `${ws.name} · RELOADING` : ws.name;
-      this.dom.hudAmmoCur.textContent = String(p.ammo);
+      this.dom.hudWeaponTag.textContent = p.reloading
+        ? `${ws.name} · ${p.reloadIsDry ? 'DRY RELOAD' : 'TAC RELOAD'}`
+        : p.ammo > ws.magSize
+        ? `${ws.name} · +1`
+        : ws.name;
+      this.dom.hudAmmoCur.textContent = p.ammo > ws.magSize ? `${ws.magSize}+1` : String(p.ammo);
       this.dom.hudAmmoCur.className =
-        'hud-ammo-cur' + (p.ammo === 0 ? ' empty' : p.ammo <= Math.ceil(ws.magSize * 0.25) ? ' low' : '');
+        'hud-ammo-cur' + (p.ammo === 0 ? ' empty' : SC.Armory.isLowAmmoThreshold(p.ammo, ws.magSize) ? ' low' : '');
       this.dom.hudAmmoRes.textContent = `/ ${p.reserve}`;
 
       const hpPct = clamp((p.hp / p.maxHp) * 100, 0, 100);
@@ -3706,6 +3925,7 @@
       this.camera.applyTransform(ctx);
       ctx.globalAlpha = ROOM_AMBIENT_ALPHA;
       drawWalls25D(ctx, this.level.walls);
+      drawGlassWindows(ctx, this.level.glassPanes);
       ctx.restore();
 
       wctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -3714,6 +3934,7 @@
       wctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       this.camera.applyTransform(wctx);
       drawWalls25D(wctx, this.level.walls);
+      drawGlassWindows(wctx, this.level.glassPanes);
       this.lighting.drawConeAtmosphere(wctx, lightState);
       wctx.restore();
 
@@ -3784,8 +4005,9 @@
       }
       ctx.globalAlpha = 1;
 
-      // PASS 5: World Context Prompts (only when close / visible)
+      // PASS 5: World Context Prompts & Diegetic Mag Check Readout
       this._drawWorldContextPrompt(ctx);
+      this._drawDiegeticMagCheck(ctx);
 
       ctx.restore();
 
@@ -3920,6 +4142,58 @@
       }
     }
 
+    _drawDiegeticMagCheck(ctx) {
+      const p = this.player;
+      const ws = this.weaponStats;
+      if (!p || !ws || p.magCheckDisplayTimer <= 0 || p.reloading) return;
+
+      const info = SC.Armory.describeMagWeight(p.ammo, ws.magSize);
+      const alpha = clamp(p.magCheckDisplayTimer / 0.45, 0, 1);
+      const reserveMags = Math.ceil(p.reserve / Math.max(1, ws.magSize));
+      const toneColor =
+        info.tone === 'empty'
+          ? '#d93838'
+          : info.tone === 'low'
+          ? '#d97706'
+          : info.tone === 'mid'
+          ? '#c9a24b'
+          : '#8a9a6b';
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      const anchorX = p.x;
+      const anchorY = p.y - 29;
+
+      // Segmented magazine weight bar (5 bars + optional bright +1 chamber pip)
+      const segW = 8;
+      const segGap = 2;
+      const totalBarW = 5 * segW + 4 * segGap + (info.chamberedPlusOne ? 7 : 0);
+      const startX = anchorX - totalBarW * 0.5;
+      const barY = anchorY - 5;
+
+      for (let i = 0; i < 5; i++) {
+        const bx = startX + i * (segW + segGap);
+        ctx.fillStyle = i < info.bars ? toneColor : 'rgba(229, 231, 235, 0.14)';
+        ctx.fillRect(bx, barY, segW, 3.5);
+      }
+      if (info.chamberedPlusOne) {
+        const px = startX + 5 * (segW + segGap) + 1;
+        ctx.fillStyle = '#f5c451';
+        ctx.fillRect(px, barY - 0.5, 4.5, 4.5);
+      }
+
+      // Crisp diegetic weight & reserve magazine text
+      ctx.font = '700 8.5px ui-monospace, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(10, 12, 15, 0.72)';
+      const lineText = `${info.label} · ${reserveMags}M`;
+      const tw = ctx.measureText(lineText).width + 10;
+      ctx.fillRect(anchorX - tw * 0.5, anchorY - 19, tw, 12);
+      ctx.fillStyle = info.tone === 'empty' ? '#ef4444' : info.chamberedPlusOne ? '#f5c451' : '#e5e7eb';
+      ctx.fillText(lineText, anchorX, anchorY - 10);
+      ctx.restore();
+    }
+
     _drawReticle(ctx) {
       const mx = this.mouseScreen.x;
       const my = this.mouseScreen.y;
@@ -3928,7 +4202,7 @@
 
       // Diegetic whisper-thin curved mag & HP arc around cursor
       if (diegetic && this.player && this.weaponStats) {
-        const ammoFrac = this.player.ammo / this.weaponStats.magSize;
+        const ammoFrac = Math.min(1, this.player.ammo / this.weaponStats.magSize);
         const hpFrac = this.player.hp / this.player.maxHp;
         ctx.save();
         ctx.lineWidth = 2;
@@ -3937,10 +4211,18 @@
         ctx.arc(mx, my, 18, -Math.PI * 0.35, Math.PI * 0.35);
         ctx.stroke();
 
-        ctx.strokeStyle = ammoFrac < 0.25 ? '#c9a24b' : '#e5e7eb';
+        ctx.strokeStyle = this.player.ammo === 0 ? '#d93838' : ammoFrac <= 0.25 ? '#c9a24b' : '#e5e7eb';
         ctx.beginPath();
         ctx.arc(mx, my, 18, -Math.PI * 0.35, -Math.PI * 0.35 + Math.PI * 0.7 * ammoFrac);
         ctx.stroke();
+
+        // Subtle gold +1 chambered pip above the diegetic ammo arc
+        if (this.player.ammo > this.weaponStats.magSize) {
+          ctx.fillStyle = '#f5c451';
+          ctx.beginPath();
+          ctx.arc(mx + Math.cos(-Math.PI * 0.42) * 18, my + Math.sin(-Math.PI * 0.42) * 18, 2.2, 0, TWO_PI);
+          ctx.fill();
+        }
 
         ctx.strokeStyle = hpFrac < 0.35 ? '#d93838' : '#8a9a6b';
         ctx.beginPath();
@@ -3949,14 +4231,23 @@
         ctx.restore();
       }
 
-      // Reload ring around reticle
+      // Reload ring around reticle (distinguishes faster Tactical vs slower Dry Bolt-Rack reload)
       if (this.player && this.player.reloading) {
         const prog = 1 - this.player.reloadTimer / Math.max(0.01, this.player.reloadTotal);
-        ctx.strokeStyle = '#c9a24b';
-        ctx.lineWidth = 1.6;
+        const isDry = !!this.player.reloadIsDry;
+        const racking = isDry && prog >= 0.72;
+        ctx.save();
+        ctx.strokeStyle = isDry ? (racking ? '#ef4444' : '#d97706') : '#c9a24b';
+        ctx.lineWidth = 1.75;
         ctx.beginPath();
         ctx.arc(mx, my, 12, -Math.PI * 0.5, -Math.PI * 0.5 + TWO_PI * prog);
         ctx.stroke();
+
+        ctx.font = '700 8px ui-monospace, Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = isDry ? '#f59e0b' : '#e5e7eb';
+        ctx.fillText(isDry ? (racking ? 'RACK' : 'DRY') : 'TAC', mx, my + 24);
+        ctx.restore();
       }
 
       // Hitmarker flash

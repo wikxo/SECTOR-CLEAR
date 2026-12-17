@@ -19,11 +19,12 @@
       pellets: 1,
       damage: 52, // 2 body shots unarmored (100 HP), 1 headshot
       armorPen: 0.2,
+      penPower: 1.2,
       fireRate: 11.5, // rounds/sec
       magSize: 25,
       reserveMags: 5,
       tacReload: 1.15,
-      dryReload: 1.55,
+      dryReload: 1.75,
       spread: 0.045, // rad
       recoilKick: 2.2,
       range: 460,
@@ -45,11 +46,12 @@
       pellets: 1,
       damage: 58,
       armorPen: 0.25,
+      penPower: 0.95,
       fireRate: 5.8,
       magSize: 12,
       reserveMags: 6,
       tacReload: 0.95,
-      dryReload: 1.28,
+      dryReload: 1.45,
       spread: 0.028,
       recoilKick: 1.8,
       range: 430,
@@ -71,11 +73,12 @@
       pellets: 1,
       damage: 78,
       armorPen: 0.45,
+      penPower: 2.35,
       fireRate: 9.2,
       magSize: 30,
       reserveMags: 5,
       tacReload: 1.45,
-      dryReload: 1.95,
+      dryReload: 2.2,
       spread: 0.032,
       recoilKick: 3.1,
       range: 610,
@@ -86,7 +89,7 @@
       coneRange: 430,
       muzzleLen: 23,
       breachBonus: false,
-      description: 'Balanced 5.56 carbine. High velocity, crisp 1-2 shot downs, slightly slower lean.',
+      description: 'Balanced 5.56 carbine. High velocity, crisp 1-2 shot downs, punches drywall & doors.',
     },
     m1014: {
       id: 'm1014',
@@ -97,11 +100,12 @@
       pellets: 7,
       damage: 28, // per pellet (196 close)
       armorPen: 0.35,
+      penPower: 1.35,
       fireRate: 2.6,
       magSize: 6,
       reserveMags: 5,
       tacReload: 1.95,
-      dryReload: 2.55,
+      dryReload: 2.85,
       spread: 0.145,
       recoilKick: 6.2,
       range: 310,
@@ -112,7 +116,7 @@
       coneRange: 380,
       muzzleLen: 24,
       breachBonus: true,
-      description: 'Multi-pellet close devastation. Blasts closed doors open on impact.',
+      description: 'Multi-pellet close devastation. Blasts closed doors open and punches thin walls.',
     },
     mk18: {
       id: 'mk18',
@@ -123,11 +127,12 @@
       pellets: 1,
       damage: 86,
       armorPen: 0.62,
+      penPower: 2.75,
       fireRate: 10.4,
       magSize: 30,
       reserveMags: 5,
       tacReload: 1.3,
-      dryReload: 1.72,
+      dryReload: 1.95,
       spread: 0.026,
       recoilKick: 2.7,
       range: 640,
@@ -504,6 +509,7 @@
 
     const damage = base.damage * (1 + lvRec * 0.085);
     const armorPen = Math.min(0.95, base.armorPen + lvRec * 0.08);
+    const penPower = (base.penPower || 1.0) + lvBar * 0.14 + lvRec * 0.08;
     const range = base.range * (muzzleAtt.rangeMult || 1) * (1 + lvBar * 0.065);
     const spread =
       base.spread *
@@ -549,6 +555,7 @@
       pellets: base.pellets,
       damage,
       armorPen,
+      penPower,
       fireRate,
       magSize,
       reserveMags: base.reserveMags,
@@ -575,6 +582,84 @@
     };
   }
 
+  /* ========================================================================
+     TACTICAL RELOAD (+1 CHAMBERED) & DIEGETIC MAG-WEIGHT HELPERS
+     ======================================================================== */
+  function computeReloadPlan(currentAmmo, reserve, magSize, tacReloadTime, dryReloadTime) {
+    const cap = Math.max(1, magSize | 0);
+    const cur = Math.max(0, currentAmmo | 0);
+    const res = Math.max(0, reserve | 0);
+    if (res <= 0) return null;
+
+    const isDry = cur === 0;
+    // Partial/tactical reload retains the +1 chambered round (max = magSize + 1);
+    // Dry reload must rack the bolt/slide to chamber the first round (max = magSize).
+    const targetCapacity = isDry ? cap : cap + 1;
+    if (cur >= targetCapacity) return null;
+
+    const roundsToLoad = Math.min(res, targetCapacity - cur);
+    if (roundsToLoad <= 0) return null;
+
+    const tac = Math.max(0.3, Number(tacReloadTime) || 1.2);
+    const dry = Math.max(tac * 1.4, Number(dryReloadTime) || tac * 1.5);
+    return {
+      isDry,
+      duration: isDry ? dry : tac,
+      targetCapacity,
+      roundsToLoad,
+      chamberedPlusOne: cur + roundsToLoad > cap,
+    };
+  }
+
+  function applyReloadResult(currentAmmo, reserve, magSize, isDry) {
+    const cap = Math.max(1, magSize | 0);
+    const cur = Math.max(0, currentAmmo | 0);
+    const res = Math.max(0, reserve | 0);
+    const targetCapacity = isDry ? cap : cap + 1;
+    const need = Math.max(0, targetCapacity - cur);
+    const loaded = Math.min(need, res);
+    return {
+      ammo: cur + loaded,
+      reserve: res - loaded,
+      loaded,
+      chamberedPlusOne: cur + loaded > cap,
+    };
+  }
+
+  function isLowAmmoThreshold(currentAmmo, magSize) {
+    const cap = Math.max(1, magSize | 0);
+    const cur = Math.max(0, currentAmmo | 0);
+    const threshold = Math.max(2, Math.ceil(cap * 0.25));
+    return cur > 0 && cur <= threshold;
+  }
+
+  function describeMagWeight(currentAmmo, magSize) {
+    const cap = Math.max(1, magSize | 0);
+    const cur = Math.max(0, currentAmmo | 0);
+    const chamberedPlusOne = cur > cap;
+    const ratio = Math.min(1, cur / cap);
+
+    if (cur === 0) {
+      return { label: 'EMPTY · BOLT LOCKED', tone: 'empty', ratio: 0, chamberedPlusOne: false, bars: 0 };
+    }
+    if (cur === 1) {
+      return { label: 'LAST ROUND', tone: 'empty', ratio, chamberedPlusOne: false, bars: 1 };
+    }
+    if (chamberedPlusOne) {
+      return { label: 'FULL · +1 CHAMBERED', tone: 'full', ratio: 1, chamberedPlusOne: true, bars: 5 };
+    }
+    if (ratio >= 0.85) {
+      return { label: 'FULL · HEAVY', tone: 'full', ratio, chamberedPlusOne: false, bars: 5 };
+    }
+    if (ratio >= 0.58) {
+      return { label: 'HEAVY · ~3/4', tone: 'good', ratio, chamberedPlusOne: false, bars: 4 };
+    }
+    if (ratio >= 0.32) {
+      return { label: 'HALF · ~1/2', tone: 'mid', ratio, chamberedPlusOne: false, bars: 3 };
+    }
+    return { label: 'LIGHT · LOW', tone: 'low', ratio, chamberedPlusOne: false, bars: 2 };
+  }
+
   SC.Armory = {
     SAVE_KEY,
     WEAPONS,
@@ -591,5 +676,9 @@
     getBeamWidthMult,
     getBounceBase,
     computeWeaponStats,
+    computeReloadPlan,
+    applyReloadResult,
+    isLowAmmoThreshold,
+    describeMagWeight,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

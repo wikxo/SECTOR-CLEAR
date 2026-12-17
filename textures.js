@@ -368,6 +368,22 @@
       }
     },
 
+    stampGlassShards(system, x, y, dirAngle, count) {
+      const n = count || 12;
+      for (let i = 0; i < n; i++) {
+        const spread = (Math.random() - 0.5) * 1.65;
+        const dist = 4 + Math.random() * 28;
+        this.pushDecal(system, {
+          type: 'glassShard',
+          x: x + Math.cos(dirAngle + spread) * dist,
+          y: y + Math.sin(dirAngle + spread) * dist,
+          angle: Math.random() * Math.PI * 2,
+          size: 2.2 + Math.random() * 3.4,
+          alpha: 0.45 + Math.random() * 0.35,
+        });
+      }
+    },
+
     stampBloodMark(system, x, y, dirAngle) {
       for (let i = 0; i < 3; i++) {
         const a = dirAngle + (Math.random() - 0.5) * 0.9;
@@ -421,6 +437,21 @@
           ctx.fillRect(-d.len * 0.5, -d.w * 0.5, d.len, d.w);
           ctx.fillStyle = '#7e6349';
           ctx.fillRect(-d.len * 0.3, -d.w * 0.35, d.len * 0.5, d.w * 0.45);
+          ctx.restore();
+        } else if (d.type === 'glassShard') {
+          ctx.save();
+          ctx.translate(d.x, d.y);
+          ctx.rotate(d.angle);
+          ctx.fillStyle = `rgba(176, 224, 240, ${d.alpha})`;
+          ctx.beginPath();
+          ctx.moveTo(-d.size * 0.6, -d.size * 0.3);
+          ctx.lineTo(d.size * 0.7, 0);
+          ctx.lineTo(-d.size * 0.2, d.size * 0.55);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = `rgba(232, 248, 255, ${d.alpha * 0.7})`;
+          ctx.lineWidth = 0.5;
+          ctx.stroke();
           ctx.restore();
         } else if (d.type === 'scuff') {
           ctx.fillStyle = 'rgba(42, 16, 16, 0.42)';

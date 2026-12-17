@@ -77,6 +77,111 @@
     const doors = [];
 
     // Helper: add wall segment along a horizontal or vertical line with optional door gaps
+    const glassPanes = [];
+    let glassIdCounter = 1;
+
+    function sectorAtPoint(px, py) {
+      for (let i = 0; i < sectors.length; i++) {
+        const s = sectors[i];
+        if (px >= s.x + 1 && px <= s.x + s.w - 1 && py >= s.y + 1 && py <= s.y + s.h - 1) {
+          return s;
+        }
+      }
+      return null;
+    }
+
+    function classifyWallPiece(orientation, fixedCoord, a, b) {
+      const len = b - a;
+      if (len < 16) return { material: 'concrete', canGlass: false };
+      const samples = [a + Math.min(14, len * 0.25), (a + b) * 0.5, b - Math.min(14, len * 0.25)];
+      let secA = null;
+      let secB = null;
+      for (let i = 0; i < samples.length; i++) {
+        const p = samples[i];
+        const s1 = orientation === 'H' ? sectorAtPoint(p, fixedCoord - 14) : sectorAtPoint(fixedCoord - 14, p);
+        const s2 = orientation === 'H' ? sectorAtPoint(p, fixedCoord + 14) : sectorAtPoint(fixedCoord + 14, p);
+        if (!s1 || !s2) return { material: 'concrete', canGlass: false };
+        if (s1.archetype === 'STAIRWELL' || s2.archetype === 'STAIRWELL') {
+          return { material: 'concrete', canGlass: false };
+        }
+        if (s1.archetype === 'VAULT' || s2.archetype === 'VAULT') {
+          return { material: 'concrete', canGlass: false };
+        }
+        secA = s1;
+        secB = s2;
+      }
+      const touchesLobby =
+        (secA && secA.archetype === 'LOBBY') || (secB && secB.archetype === 'LOBBY');
+      return {
+        material: 'drywall',
+        canGlass: !touchesLobby && len >= 118,
+        sectorA: secA ? secA.id : null,
+        sectorB: secB ? secB.id : null,
+      };
+    }
+
+    function pushWallSpan(orientation, fixedCoord, a, b) {
+      const halfT = WALL_T * 0.5;
+      const cls = classifyWallPiece(orientation, fixedCoord, a, b);
+      // Carve a transparent shatterable interior glass window (56px wide) into select long drywall partitions
+      if (cls.canGlass && glassPanes.length < 4) {
+        const mid = (a + b) * 0.5;
+        const winW = 56;
+        const wa = mid - winW * 0.5;
+        const wb = mid + winW * 0.5;
+        if (wa - a >= 28 && b - wb >= 28) {
+          if (orientation === 'H') {
+            walls.push({ x: a, y: fixedCoord - halfT, w: wa - a, h: WALL_T, material: 'drywall' });
+            glassPanes.push({
+              id: 'glass_' + glassIdCounter++,
+              orientation: 'H',
+              x: wa,
+              y: fixedCoord - 3,
+              w: winW,
+              h: 6,
+              x1: wa,
+              y1: fixedCoord,
+              x2: wb,
+              y2: fixedCoord,
+              cx: mid,
+              cy: fixedCoord,
+              intact: true,
+              sectorA: cls.sectorA,
+              sectorB: cls.sectorB,
+            });
+            walls.push({ x: wb, y: fixedCoord - halfT, w: b - wb, h: WALL_T, material: 'drywall' });
+          } else {
+            walls.push({ x: fixedCoord - halfT, y: a, w: WALL_T, h: wa - a, material: 'drywall' });
+            glassPanes.push({
+              id: 'glass_' + glassIdCounter++,
+              orientation: 'V',
+              x: fixedCoord - 3,
+              y: wa,
+              w: 6,
+              h: winW,
+              x1: fixedCoord,
+              y1: wa,
+              x2: fixedCoord,
+              y2: wb,
+              cx: fixedCoord,
+              cy: mid,
+              intact: true,
+              sectorA: cls.sectorA,
+              sectorB: cls.sectorB,
+            });
+            walls.push({ x: fixedCoord - halfT, y: wb, w: WALL_T, h: b - wb, material: 'drywall' });
+          }
+          return;
+        }
+      }
+
+      if (orientation === 'H') {
+        walls.push({ x: a, y: fixedCoord - halfT, w: b - a, h: WALL_T, material: cls.material });
+      } else {
+        walls.push({ x: fixedCoord - halfT, y: a, w: WALL_T, h: b - a, material: cls.material });
+      }
+    }
+
     function addSegmentedWall(orientation, fixedCoord, start, end, gaps) {
       const sorted = (gaps || [])
         .map((g) => ({
@@ -87,26 +192,17 @@
         .sort((u, v) => u.a - v.a);
 
       let cursor = start;
-      const halfT = WALL_T * 0.5;
 
       for (let i = 0; i < sorted.length; i++) {
         const g = sorted[i];
         if (g.a > cursor + 2) {
-          if (orientation === 'H') {
-            walls.push({ x: cursor, y: fixedCoord - halfT, w: g.a - cursor, h: WALL_T });
-          } else {
-            walls.push({ x: fixedCoord - halfT, y: cursor, w: WALL_T, h: g.a - cursor });
-          }
+          pushWallSpan(orientation, fixedCoord, cursor, g.a);
         }
         cursor = Math.max(cursor, g.b);
       }
 
       if (end > cursor + 2) {
-        if (orientation === 'H') {
-          walls.push({ x: cursor, y: fixedCoord - halfT, w: end - cursor, h: WALL_T });
-        } else {
-          walls.push({ x: fixedCoord - halfT, y: cursor, w: WALL_T, h: end - cursor });
-        }
+        pushWallSpan(orientation, fixedCoord, cursor, end);
       }
     }
 
@@ -207,7 +303,7 @@
       }
     });
 
-    // Build raycast wallSegments from wall rects
+    // Build raycast wallSegments from wall rects (tagged with material & wallRef for penetration)
     const wallSegments = [];
     for (let i = 0; i < walls.length; i++) {
       const w = walls[i];
@@ -215,19 +311,20 @@
       const y1 = w.y;
       const x2 = w.x + w.w;
       const y2 = w.y + w.h;
-      wallSegments.push({ x1, y1, x2, y2: y1, kind: 'wall' });
-      wallSegments.push({ x1: x2, y1, x2, y2, kind: 'wall' });
-      wallSegments.push({ x1: x2, y1: y2, x2: x1, y2, kind: 'wall' });
-      wallSegments.push({ x1, y1: y2, x2: x1, y2: y1, kind: 'wall' });
+      const mat = w.material || 'concrete';
+      wallSegments.push({ x1, y1, x2, y2: y1, kind: 'wall', material: mat, wallRef: w });
+      wallSegments.push({ x1: x2, y1, x2, y2, kind: 'wall', material: mat, wallRef: w });
+      wallSegments.push({ x1: x2, y1: y2, x2: x1, y2, kind: 'wall', material: mat, wallRef: w });
+      wallSegments.push({ x1, y1: y2, x2: x1, y2: y1, kind: 'wall', material: mat, wallRef: w });
     }
 
     // Add outer boundary safety segments
-    wallSegments.push({ x1: 0, y1: 0, x2: boundsW, y2: 0, kind: 'wall' });
-    wallSegments.push({ x1: boundsW, y1: 0, x2: boundsW, y2: boundsH, kind: 'wall' });
-    wallSegments.push({ x1: boundsW, y1: boundsH, x2: 0, y2: boundsH, kind: 'wall' });
-    wallSegments.push({ x1: 0, y1: boundsH, x2: 0, y2: 0, kind: 'wall' });
+    wallSegments.push({ x1: 0, y1: 0, x2: boundsW, y2: 0, kind: 'wall', material: 'concrete' });
+    wallSegments.push({ x1: boundsW, y1: 0, x2: boundsW, y2: boundsH, kind: 'wall', material: 'concrete' });
+    wallSegments.push({ x1: boundsW, y1: boundsH, x2: 0, y2: boundsH, kind: 'wall', material: 'concrete' });
+    wallSegments.push({ x1: 0, y1: boundsH, x2: 0, y2: 0, kind: 'wall', material: 'concrete' });
 
-    return { walls, wallSegments, doors };
+    return { walls, wallSegments, doors, glassPanes };
   }
 
   /**
@@ -615,7 +712,7 @@
       { orientation: 'H', cx: 740, cy: 400, width: DOOR_W, sectorA: 'SR-S4', sectorB: 'SR-S6', material: 'wood' },
     ];
 
-    const { walls, wallSegments, doors } = buildWallsAndDoorsFromSectors(sectors, doorSpecs, W, H);
+    const { walls, wallSegments, doors, glassPanes } = buildWallsAndDoorsFromSectors(sectors, doorSpecs, W, H);
     const { props, crates } = populateSectorProps(sectors, doorSpecs, rng, { isSpeedrun: true });
 
     // Place final exit threshold on far right of SR-S6
@@ -709,6 +806,7 @@
       walls,
       wallSegments,
       doors,
+      glassPanes,
       doorSpecs,
       props,
       crates,
@@ -1102,7 +1200,7 @@
       };
     });
 
-    const { walls, wallSegments, doors } = buildWallsAndDoorsFromSectors(sectors, doorSpecs, W, H);
+    const { walls, wallSegments, doors, glassPanes } = buildWallsAndDoorsFromSectors(sectors, doorSpecs, W, H);
     const { props, crates } = populateSectorProps(sectors, doorSpecs, rng, { isSpeedrun: false });
 
     // Place Player Spawn in Entry Lobby facing the doorway exiting the lobby
@@ -1315,6 +1413,7 @@
       walls,
       wallSegments,
       doors,
+      glassPanes,
       doorSpecs,
       props,
       crates,

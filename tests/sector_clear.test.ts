@@ -469,6 +469,120 @@ test('Enemy laser sight detection: enemies detect laser dot and beam inside FOV/
   assert.equal(SC.Stealth.checkLaserVisibility(enemyBehindWall, visibleLaser, wallSegs), null);
 });
 
+test('Tactical reloads retain +1 chambered round, dry reloads are noticeably slower, and diegetic mag-weight describes capacity accurately', () => {
+  const mp9 = SC.Armory.WEAPONS.mp9s;
+
+  // Partial reload (mag > 0) retains +1 chambered round (25 + 1 = 26) and uses faster tacReload
+  const tacPlan = SC.Armory.computeReloadPlan(14, 100, mp9.magSize, mp9.tacReload, mp9.dryReload);
+  assert.ok(tacPlan);
+  assert.equal(tacPlan.isDry, false);
+  assert.equal(tacPlan.targetCapacity, 26);
+  assert.equal(tacPlan.roundsToLoad, 12);
+  assert.equal(tacPlan.chamberedPlusOne, true);
+
+  const tacRes = SC.Armory.applyReloadResult(14, 100, mp9.magSize, false);
+  assert.equal(tacRes.ammo, 26);
+  assert.equal(tacRes.reserve, 88);
+  assert.equal(tacRes.chamberedPlusOne, true);
+
+  // Already topped off at magSize + 1 -> no reload needed
+  assert.equal(SC.Armory.computeReloadPlan(26, 88, mp9.magSize, mp9.tacReload, mp9.dryReload), null);
+
+  // Dry reload (mag === 0) is noticeably slower (>= 1.4x tacReload) and loads exact magSize (25, no +1)
+  const dryPlan = SC.Armory.computeReloadPlan(0, 100, mp9.magSize, mp9.tacReload, mp9.dryReload);
+  assert.ok(dryPlan);
+  assert.equal(dryPlan.isDry, true);
+  assert.ok(dryPlan.duration >= tacPlan.duration * 1.4, `Dry reload (${dryPlan.duration}) must be noticeably slower than tac (${tacPlan.duration})`);
+  assert.equal(dryPlan.targetCapacity, 25);
+  assert.equal(dryPlan.chamberedPlusOne, false);
+
+  const dryRes = SC.Armory.applyReloadResult(0, 100, mp9.magSize, true);
+  assert.equal(dryRes.ammo, 25);
+  assert.equal(dryRes.reserve, 75);
+  assert.equal(dryRes.chamberedPlusOne, false);
+
+  // Low-ammo threshold & diegetic mag weight check
+  assert.equal(SC.Armory.isLowAmmoThreshold(6, 25), true);
+  assert.equal(SC.Armory.isLowAmmoThreshold(10, 25), false);
+  assert.equal(SC.Armory.isLowAmmoThreshold(0, 25), false);
+
+  const wPlus = SC.Armory.describeMagWeight(26, 25);
+  assert.equal(wPlus.chamberedPlusOne, true);
+  assert.equal(wPlus.bars, 5);
+
+  const wHalf = SC.Armory.describeMagWeight(12, 25);
+  assert.equal(wHalf.tone, 'mid');
+  assert.equal(wHalf.bars, 3);
+
+  const wEmpty = SC.Armory.describeMagWeight(0, 25);
+  assert.equal(wEmpty.tone, 'empty');
+  assert.equal(wEmpty.bars, 0);
+});
+
+test('Bullet penetration: rifles punch through drywall, wood doors & glass with reduced damage while concrete & steel stop rounds', () => {
+  const drywallRect = { x: 193, y: 0, w: 14, h: 400, material: 'drywall' };
+  const concreteRect = { x: 350, y: 0, w: 14, h: 400, material: 'concrete' };
+  const glassPane = { id: 'g1', x1: 120, y1: 0, x2: 120, y2: 400, intact: true };
+
+  const makeRectSegs = (r: any) => [
+    { x1: r.x, y1: r.y, x2: r.x + r.w, y2: r.y, kind: 'wall', material: r.material, wallRef: r },
+    { x1: r.x + r.w, y1: r.y, x2: r.x + r.w, y2: r.y + r.h, kind: 'wall', material: r.material, wallRef: r },
+    { x1: r.x + r.w, y1: r.y + r.h, x2: r.x, y2: r.y + r.h, kind: 'wall', material: r.material, wallRef: r },
+    { x1: r.x, y1: r.y + r.h, x2: r.x, y2: r.y, kind: 'wall', material: r.material, wallRef: r },
+  ];
+
+  const ballisticSegs = [
+    { x1: glassPane.x1, y1: glassPane.y1, x2: glassPane.x2, y2: glassPane.y2, kind: 'glass', material: 'glass', glassRef: glassPane },
+    ...makeRectSegs(drywallRect),
+    ...makeRectSegs(concreteRect),
+  ];
+
+  // M4A1 rifle (penPower = 2.35): punches glass (120) -> punches drywall (193..207) -> STOPS at concrete (350)
+  const rifleTrace = SC.Ballistics.tracePenetratingRay(50, 200, 0, 500, 80, 2.35, ballisticSegs);
+  assert.equal(rifleTrace.segments.length, 3);
+  assert.equal(rifleTrace.segments[0].impact.material, 'glass');
+  assert.equal(rifleTrace.segments[0].impact.penetrated, true);
+  assert.equal(rifleTrace.segments[1].impact.material, 'drywall');
+  assert.equal(rifleTrace.segments[1].impact.penetrated, true);
+  assert.ok(rifleTrace.segments[1].exitImpact, 'Drywall penetration must emit exit impact on far face');
+  assert.ok(rifleTrace.segments[2].x1 > 207, 'Ray must emerge cleanly past drywall far face');
+  assert.equal(rifleTrace.segments[2].impact.material, 'concrete');
+  assert.equal(rifleTrace.segments[2].impact.penetrated, false);
+  assert.ok(rifleTrace.segments[2].damage < 80 && rifleTrace.segments[2].damage > 35, 'Penetrated shot retains reduced damage');
+  assert.equal(rifleTrace.segments[2].penetratedCount, 1);
+
+  // Stock USP-45 pistol (penPower = 0.95): punches glass (0.25 -> 0.70 left), STOPS at drywall (cost 1.05)
+  const pistolTrace = SC.Ballistics.tracePenetratingRay(50, 200, 0, 500, 58, 0.95, ballisticSegs);
+  assert.equal(pistolTrace.segments.length, 2);
+  assert.equal(pistolTrace.segments[0].impact.material, 'glass');
+  assert.equal(pistolTrace.segments[0].impact.penetrated, true);
+  assert.equal(pistolTrace.segments[1].impact.material, 'drywall');
+  assert.equal(pistolTrace.segments[1].impact.penetrated, false);
+});
+
+test('Generated levels classify interior drywall vs concrete and carve transparent interior glass windows that pass flashlight rays', () => {
+  const sr = SC.Levels.buildSpeedrunLevel();
+  assert.ok(sr.walls.some((w: any) => w.material === 'drywall'), 'Speedrun level must include interior drywall partitions');
+  assert.ok(sr.walls.some((w: any) => w.material === 'concrete'), 'Speedrun level must retain reinforced concrete walls');
+  assert.ok(sr.glassPanes && sr.glassPanes.length >= 1, 'Speedrun level must include interior glass windows');
+
+  // Glass pane must NOT block flashlight rays (opaqueSegments), yet MUST appear in ballisticSegments while intact
+  const g = sr.glassPanes[0];
+  const opaque = SC.Lighting.collectOpaqueSegments(sr);
+  const ballistic = SC.Ballistics.collectBallisticSegments(sr, opaque);
+  assert.ok(ballistic.length > opaque.length, 'Intact glass must be included in ballisticSegments but omitted from opaqueSegments');
+
+  const nx = g.orientation === 'H' ? 0 : 28;
+  const ny = g.orientation === 'H' ? 28 : 0;
+  assert.equal(
+    SC.Lighting.hasLineOfSight(g.cx - nx, g.cy - ny, g.cx + nx, g.cy + ny, opaque),
+    true,
+    'Flashlight and line of sight must pass cleanly through interior glass windows'
+  );
+});
+
+
+
 
 
 

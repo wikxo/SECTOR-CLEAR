@@ -279,10 +279,14 @@
         const y1 = p.y;
         const x2 = p.x + p.w;
         const y2 = p.y + p.h;
-        segs.push({ x1, y1, x2, y2: y1, kind: 'prop' });
-        segs.push({ x1: x2, y1, x2, y2, kind: 'prop' });
-        segs.push({ x1: x2, y1: y2, x2: x1, y2, kind: 'prop' });
-        segs.push({ x1, y1: y2, x2: x1, y2: y1, kind: 'prop' });
+        const pMat =
+          p.type === 'pillar' || p.type === 'server_rack' || p.type === 'cabinet' || p.type === 'concrete'
+            ? 'concrete'
+            : 'wood';
+        segs.push({ x1, y1, x2, y2: y1, kind: 'prop', material: pMat, propRef: p });
+        segs.push({ x1: x2, y1, x2, y2, kind: 'prop', material: pMat, propRef: p });
+        segs.push({ x1: x2, y1: y2, x2: x1, y2, kind: 'prop', material: pMat, propRef: p });
+        segs.push({ x1, y1: y2, x2: x1, y2: y1, kind: 'prop', material: pMat, propRef: p });
       }
     }
 
@@ -316,6 +320,7 @@
       x2: door.hingeX + cos * len,
       y2: door.hingeY + sin * len,
       kind: 'door',
+      material: door.material || 'wood',
       doorRef: door,
     };
   }
@@ -1171,6 +1176,202 @@
 
     return null;
   }
+
+  /* ========================================================================
+     PURE BALLISTICS & MATERIAL PENETRATION ENGINE (SC.Ballistics)
+     Supports glass shattering, wooden door & interior drywall wall-bangs,
+     damage falloff per barrier, and impenetrable concrete/steel stops.
+     ======================================================================== */
+  const BALLISTIC_MATERIALS = {
+    glass: { penCost: 0.25, dmgMult: 0.9, shatters: true },
+    wood: { penCost: 0.68, dmgMult: 0.72, shatters: false },
+    drywall: { penCost: 1.05, dmgMult: 0.62, shatters: false },
+    steel: { penCost: 99, dmgMult: 0, shatters: false },
+    concrete: { penCost: 99, dmgMult: 0, shatters: false },
+  };
+
+  function collectBallisticSegments(level, opaqueSegments) {
+    const segs = opaqueSegments ? opaqueSegments.slice() : collectOpaqueSegments(level);
+    if (level && level.glassPanes) {
+      for (let i = 0; i < level.glassPanes.length; i++) {
+        const g = level.glassPanes[i];
+        if (!g || !g.intact) continue;
+        segs.push({
+          x1: g.x1,
+          y1: g.y1,
+          x2: g.x2,
+          y2: g.y2,
+          kind: 'glass',
+          material: 'glass',
+          glassRef: g,
+        });
+      }
+    }
+    return segs;
+  }
+
+  function findRectExitDistance(px, py, dx, dy, rect, maxStep) {
+    const x1 = rect.x;
+    const y1 = rect.y;
+    const x2 = rect.x + rect.w;
+    const y2 = rect.y + rect.h;
+    const edges = [
+      { x1, y1, x2, y2: y1 },
+      { x1: x2, y1, x2, y2 },
+      { x1: x2, y1: y2, x2: x1, y2 },
+      { x1, y1: y2, x2: x1, y2: y1 },
+    ];
+    let best = null;
+    for (let i = 0; i < 4; i++) {
+      const e = edges[i];
+      const t = raySegmentIntersect(px, py, dx, dy, e.x1, e.y1, e.x2, e.y2);
+      if (t !== null && t > 0.5 && t <= maxStep) {
+        if (best === null || t < best) best = t;
+      }
+    }
+    return best;
+  }
+
+  function tracePenetratingRay(ox, oy, angle, maxRange, baseDamage, penPower, ballisticSegments) {
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    let curX = ox;
+    let curY = oy;
+    let remRange = Math.max(1, maxRange || 400);
+    let curDmg = baseDamage || 0;
+    let remPen = Math.max(0, penPower || 0);
+    let penCount = 0;
+    let traveled = 0;
+
+    const segments = [];
+    const maxSteps = 6;
+
+    for (let step = 0; step < maxSteps && remRange > 2; step++) {
+      const hit = castRay(curX, curY, angle, remRange, ballisticSegments);
+      if (!hit.hit || !hit.segment) {
+        const ex = curX + dx * remRange;
+        const ey = curY + dy * remRange;
+        segments.push({
+          x1: curX,
+          y1: curY,
+          x2: ex,
+          y2: ey,
+          dist: remRange,
+          totalDist: traveled + remRange,
+          damage: curDmg,
+          penetratedCount: penCount,
+          impact: null,
+          exitImpact: null,
+        });
+        break;
+      }
+
+      const seg = hit.segment;
+      const mat = seg.material || (seg.kind === 'glass' ? 'glass' : seg.kind === 'door' ? 'wood' : 'concrete');
+      const spec = BALLISTIC_MATERIALS[mat] || BALLISTIC_MATERIALS.concrete;
+      const canPenetrate = spec.dmgMult > 0 && remPen + 1e-6 >= spec.penCost;
+
+      const entryImpact = {
+        x: hit.x,
+        y: hit.y,
+        dist: traveled + hit.dist,
+        material: mat,
+        kind: seg.kind,
+        penetrated: canPenetrate,
+        phase: canPenetrate ? 'entry' : 'stop',
+        glassRef: seg.glassRef || null,
+        doorRef: seg.doorRef || null,
+        wallRef: seg.wallRef || null,
+        propRef: seg.propRef || null,
+      };
+
+      let exitImpact = null;
+      let nextX = hit.x;
+      let nextY = hit.y;
+      let advanceDist = hit.dist;
+
+      if (canPenetrate) {
+        const rectRef = seg.wallRef || seg.propRef;
+        if (rectRef) {
+          const probeX = hit.x + dx * 1.5;
+          const probeY = hit.y + dy * 1.5;
+          const exitT = findRectExitDistance(probeX, probeY, dx, dy, rectRef, 56);
+          if (exitT === null) {
+            // Grazing edge or very thick obstacle: stop cleanly
+            entryImpact.penetrated = false;
+            entryImpact.phase = 'stop';
+            segments.push({
+              x1: curX,
+              y1: curY,
+              x2: hit.x,
+              y2: hit.y,
+              dist: hit.dist,
+              totalDist: traveled + hit.dist,
+              damage: curDmg,
+              penetratedCount: penCount,
+              impact: entryImpact,
+              exitImpact: null,
+            });
+            break;
+          }
+          const ex = probeX + dx * exitT;
+          const ey = probeY + dy * exitT;
+          exitImpact = {
+            x: ex,
+            y: ey,
+            dist: traveled + hit.dist + 1.5 + exitT,
+            material: mat,
+            kind: seg.kind,
+            penetrated: true,
+            phase: 'exit',
+            wallRef: seg.wallRef || null,
+            propRef: seg.propRef || null,
+          };
+          nextX = ex + dx * 2.0;
+          nextY = ey + dy * 2.0;
+          advanceDist = hit.dist + 1.5 + exitT + 2.0;
+        } else {
+          // Single-plane glass pane or thin wooden door leaf
+          nextX = hit.x + dx * 2.5;
+          nextY = hit.y + dy * 2.5;
+          advanceDist = hit.dist + 2.5;
+        }
+      }
+
+      segments.push({
+        x1: curX,
+        y1: curY,
+        x2: hit.x,
+        y2: hit.y,
+        dist: hit.dist,
+        totalDist: traveled + hit.dist,
+        damage: curDmg,
+        penetratedCount: penCount,
+        impact: entryImpact,
+        exitImpact,
+      });
+
+      if (!canPenetrate) break;
+
+      remPen -= spec.penCost;
+      curDmg *= spec.dmgMult;
+      if (mat !== 'glass') {
+        penCount++;
+      }
+      curX = nextX;
+      curY = nextY;
+      traveled += advanceDist;
+      remRange -= advanceDist;
+    }
+
+    return { segments };
+  }
+
+  SC.Ballistics = {
+    MATERIALS: BALLISTIC_MATERIALS,
+    collectBallisticSegments,
+    tracePenetratingRay,
+  };
 
   SC.Stealth = {
     countSegmentBarriers,
