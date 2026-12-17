@@ -301,17 +301,163 @@
 
   /**
    * Computes current hinge-to-tip segment for a swinging door.
+   * Extends slightly into doorframe jambs when closed so zero light rays leak through latch/hinge gaps.
    */
   function getDoorLeafSegment(door) {
     const swingAngle = door.baseAngle + door.currentAngle;
+    const cos = Math.cos(swingAngle);
+    const sin = Math.sin(swingAngle);
+    const isClosed = Math.abs(door.currentAngle || 0) < 0.04;
+    const padStart = isClosed ? 2.5 : 1.5;
+    const len = isClosed ? Math.max(door.width || door.length, door.length + 2) + 2.5 : door.length;
     return {
-      x1: door.hingeX,
-      y1: door.hingeY,
-      x2: door.hingeX + Math.cos(swingAngle) * door.length,
-      y2: door.hingeY + Math.sin(swingAngle) * door.length,
+      x1: door.hingeX - cos * padStart,
+      y1: door.hingeY - sin * padStart,
+      x2: door.hingeX + cos * len,
+      y2: door.hingeY + sin * len,
       kind: 'door',
       doorRef: door,
     };
+  }
+
+  /**
+   * Clamps a desired endpoint (bx, by) along the segment from (ax, ay) against opaqueSegments
+   * so the resulting point stays at least `margin` pixels on the origin's side of any wall or closed door.
+   */
+  function clampPointAlongSegment(ax, ay, bx, by, opaqueSegments, margin) {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1e-4 || !opaqueSegments || !opaqueSegments.length) {
+      return { x: bx, y: by, blocked: false, dist };
+    }
+    const pad = margin != null ? margin : 3.5;
+    const ang = Math.atan2(dy, dx);
+    const hit = castRay(ax, ay, ang, dist + pad, opaqueSegments);
+    if (hit.hit && hit.dist < dist + pad) {
+      const safeDist = Math.max(0, hit.dist - pad);
+      return {
+        x: ax + (dx / dist) * safeDist,
+        y: ay + (dy / dist) * safeDist,
+        blocked: true,
+        dist: safeDist,
+      };
+    }
+    return { x: bx, y: by, blocked: false, dist };
+  }
+
+  /**
+   * Computes a wall- and closed-door-safe lean torso & muzzle origin so poking your gun
+   * or leaning directly into a closed door or wall can never push the light/bullet origin
+   * to the far side of the obstacle.
+   */
+  function clampMuzzleOrigin(bodyX, bodyY, angle, leanOffsetX, leanOffsetY, muzzleLen, opaqueSegments) {
+    const torsoClamp = clampPointAlongSegment(
+      bodyX,
+      bodyY,
+      bodyX + leanOffsetX,
+      bodyY + leanOffsetY,
+      opaqueSegments,
+      5.0
+    );
+    const torsoX = torsoClamp.x;
+    const torsoY = torsoClamp.y;
+
+    const desiredMuzzleX = torsoX + Math.cos(angle) * muzzleLen;
+    const desiredMuzzleY = torsoY + Math.sin(angle) * muzzleLen;
+    const muzzleClamp = clampPointAlongSegment(
+      torsoX,
+      torsoY,
+      desiredMuzzleX,
+      desiredMuzzleY,
+      opaqueSegments,
+      3.5
+    );
+
+    return {
+      leanOffsetX: torsoX - bodyX,
+      leanOffsetY: torsoY - bodyY,
+      torsoX,
+      torsoY,
+      muzzleX: muzzleClamp.x,
+      muzzleY: muzzleClamp.y,
+      muzzleBlocked: muzzleClamp.blocked,
+      effectiveMuzzleLen: muzzleClamp.dist,
+    };
+  }
+
+  /**
+   * Pure check: returns true ONLY if (px, py) is illuminated by a direct flash source
+   * (active player flashlight cone polygon OR an active muzzle flash polygon).
+   * Dim ambient visibility, interior room bounce, and player self-halo NEVER reveal enemies.
+   */
+  function isPointLitByDirectFlash(px, py, lightState) {
+    if (!lightState) return false;
+    if (lightState.flashlightOn && lightState.conePoly && lightState.conePoly.length >= 3) {
+      if (pointInPolygon(px, py, lightState.conePoly)) {
+        return true;
+      }
+    }
+    if (lightState.flashes && lightState.flashes.length) {
+      for (let i = 0; i < lightState.flashes.length; i++) {
+        const f = lightState.flashes[i];
+        if (!f || f.alpha <= 0.01 || !f.poly || f.poly.length < 3) continue;
+        const dx = px - f.x;
+        const dy = py - f.y;
+        if (dx * dx + dy * dy <= f.radius * f.radius && pointInPolygon(px, py, f.poly)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Permanently marks any alive civilian/hostage as spotted once directly lit by
+   * the player's flashlight cone or an active muzzle flash.
+   * Returns the array of newly spotted civilians on this tick.
+   */
+  function markSpottedHostages(civilians, lightState) {
+    const newlySpotted = [];
+    if (!civilians || !civilians.length || !lightState) return newlySpotted;
+    for (let i = 0; i < civilians.length; i++) {
+      const c = civilians[i];
+      if (!c || !c.alive || c.spotted) continue;
+      if (
+        isPointLitByDirectFlash(c.x, c.y, lightState) ||
+        isPointLitByDirectFlash(c.x + 6, c.y, lightState) ||
+        isPointLitByDirectFlash(c.x - 6, c.y, lightState) ||
+        isPointLitByDirectFlash(c.x, c.y + 6, lightState) ||
+        isPointLitByDirectFlash(c.x, c.y - 6, lightState)
+      ) {
+        c.spotted = true;
+        newlySpotted.push(c);
+      }
+    }
+    return newlySpotted;
+  }
+
+  /**
+   * Pure check: returns true iff a sector has zero living hostiles assigned to it
+   * AND zero living hostiles physically standing inside its bounds.
+   */
+  function isSectorClearOfHostiles(sector, enemies) {
+    if (!sector) return false;
+    if (!enemies || !enemies.length) return true;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e || !e.alive) continue;
+      if (e.sectorId === sector.id) return false;
+      if (
+        e.x >= sector.x &&
+        e.x <= sector.x + sector.w &&
+        e.y >= sector.y &&
+        e.y <= sector.y + sector.h
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -321,8 +467,10 @@
     constructor() {
       this.worldCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
       this.maskCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+      this.entityMaskCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
       this.worldCtx = this.worldCanvas ? this.worldCanvas.getContext('2d') : null;
       this.maskCtx = this.maskCanvas ? this.maskCanvas.getContext('2d') : null;
+      this.entityMaskCtx = this.entityMaskCanvas ? this.entityMaskCanvas.getContext('2d') : null;
       this.width = 0;
       this.height = 0;
       this.motes = [];
@@ -359,7 +507,7 @@
     }
 
     ensureSize(pxWidth, pxHeight) {
-      if (!this.worldCanvas || !this.maskCanvas) return;
+      if (!this.worldCanvas || !this.maskCanvas || !this.entityMaskCanvas) return;
       if (this.width !== pxWidth || this.height !== pxHeight) {
         this.width = pxWidth;
         this.height = pxHeight;
@@ -367,6 +515,8 @@
         this.worldCanvas.height = pxHeight;
         this.maskCanvas.width = pxWidth;
         this.maskCanvas.height = pxHeight;
+        this.entityMaskCanvas.width = pxWidth;
+        this.entityMaskCanvas.height = pxHeight;
       }
     }
 
@@ -386,6 +536,45 @@
       mctx.save();
       mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       camera.applyTransform(mctx);
+
+      // --- Mask Source 0: Confirmed Cleared Rooms Overhead Lighting (Architecture Only) ---
+      if (lightState.clearedSectors && lightState.clearedSectors.length) {
+        for (let i = 0; i < lightState.clearedSectors.length; i++) {
+          const sec = lightState.clearedSectors[i];
+          const a = sec.clearLightAlpha || 0;
+          if (a <= 0.004) continue;
+          mctx.save();
+          mctx.beginPath();
+          mctx.rect(sec.x - 4, sec.y - 4, sec.w + 8, sec.h + 8);
+          mctx.clip();
+
+          const rcx = sec.x + sec.w * 0.5;
+          const rcy = sec.y + sec.h * 0.5;
+          const rRad = Math.hypot(sec.w, sec.h) * 0.68;
+          const cg = mctx.createRadialGradient(rcx, rcy, 10, rcx, rcy, rRad);
+          cg.addColorStop(0, `rgba(232, 240, 248, ${Math.min(0.72, a * 1.15)})`);
+          cg.addColorStop(0.68, `rgba(218, 228, 238, ${a})`);
+          cg.addColorStop(1, `rgba(196, 208, 222, ${a * 0.78})`);
+          mctx.fillStyle = cg;
+          mctx.fillRect(sec.x - 4, sec.y - 4, sec.w + 8, sec.h + 8);
+          mctx.restore();
+        }
+      }
+
+      // --- Mask Source 0B: Spotted Hostage Soft Local Floor Glow ---
+      if (lightState.spottedHostages && lightState.spottedHostages.length) {
+        for (let i = 0; i < lightState.spottedHostages.length; i++) {
+          const h = lightState.spottedHostages[i];
+          const hg = mctx.createRadialGradient(h.x, h.y, 4, h.x, h.y, 42);
+          hg.addColorStop(0, 'rgba(182, 224, 248, 0.44)');
+          hg.addColorStop(0.55, 'rgba(150, 204, 236, 0.22)');
+          hg.addColorStop(1, 'rgba(120, 185, 225, 0)');
+          mctx.fillStyle = hg;
+          mctx.beginPath();
+          mctx.arc(h.x, h.y, 42, 0, TWO_PI);
+          mctx.fill();
+        }
+      }
 
       // --- Mask Source A: Interior Room Light Bounce (Closed Areas Only) ---
       if (lightState.insideRoom && lightState.bounceAlpha > 0.002 && lightState.flashlightOn) {
@@ -497,7 +686,17 @@
 
         mctx.restore();
 
-        // Tight self-shoulder rim outside conePoly clip so operator silhouette stays crisp at beam base
+        // Tight self-shoulder rim clipped to walls/doors so operator silhouette stays crisp with zero wall/door bleed
+        mctx.save();
+        if (lightState.selfHaloPoly && lightState.selfHaloPoly.length >= 3) {
+          mctx.beginPath();
+          mctx.moveTo(lightState.selfHaloPoly[0].x, lightState.selfHaloPoly[0].y);
+          for (let i = 1; i < lightState.selfHaloPoly.length; i++) {
+            mctx.lineTo(lightState.selfHaloPoly[i].x, lightState.selfHaloPoly[i].y);
+          }
+          mctx.closePath();
+          mctx.clip();
+        }
         const selfHalo = mctx.createRadialGradient(
           lightState.bodyX,
           lightState.bodyY,
@@ -513,6 +712,7 @@
         mctx.beginPath();
         mctx.arc(lightState.bodyX, lightState.bodyY, 42, 0, TWO_PI);
         mctx.fill();
+        mctx.restore();
       } else if (lightState.bodyX != null) {
         // Flashlight OFF: barely perceptible 18px ultra-dim NV/outline cue around boots only
         const micro = mctx.createRadialGradient(
@@ -626,14 +826,84 @@
     }
 
     /**
+     * Draws a strict direct-flash mask onto this.entityMaskCtx for enemies & civilians.
+     * Contains ONLY the player's direct raycasted flashlight cone (when ON) and active
+     * muzzle flashes — ZERO ambient visibility, ZERO room bounce, ZERO back/self halo.
+     */
+    renderDirectFlashMask(dpr, camera, lightState) {
+      const mctx = this.entityMaskCtx;
+      if (!mctx) return;
+
+      mctx.setTransform(1, 0, 0, 1, 0, 0);
+      mctx.clearRect(0, 0, this.width, this.height);
+
+      mctx.save();
+      mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      camera.applyTransform(mctx);
+
+      if (lightState.flashlightOn && lightState.conePoly && lightState.conePoly.length >= 3) {
+        const ox = lightState.muzzleX;
+        const oy = lightState.muzzleY;
+        const range = lightState.coneRange;
+        const capFlicker = lightState.capacitorPower != null ? lightState.capacitorPower : 1;
+
+        mctx.save();
+        mctx.beginPath();
+        mctx.moveTo(lightState.conePoly[0].x, lightState.conePoly[0].y);
+        for (let i = 1; i < lightState.conePoly.length; i++) {
+          mctx.lineTo(lightState.conePoly[i].x, lightState.conePoly[i].y);
+        }
+        mctx.closePath();
+        mctx.clip();
+
+        const spill = mctx.createRadialGradient(ox, oy, 6, ox, oy, range);
+        spill.addColorStop(0, `rgba(255, 245, 224, ${0.98 * capFlicker})`);
+        spill.addColorStop(0.55, `rgba(255, 242, 214, ${0.9 * capFlicker})`);
+        spill.addColorStop(0.84, `rgba(220, 206, 180, ${0.48 * capFlicker})`);
+        spill.addColorStop(1, 'rgba(214, 198, 168, 0)');
+        mctx.fillStyle = spill;
+        mctx.fillRect(ox - range, oy - range, range * 2, range * 2);
+        mctx.restore();
+      }
+
+      if (lightState.flashes && lightState.flashes.length) {
+        for (let i = 0; i < lightState.flashes.length; i++) {
+          const f = lightState.flashes[i];
+          if (!f.poly || f.poly.length < 3 || f.alpha <= 0.01) continue;
+          mctx.save();
+          mctx.beginPath();
+          mctx.moveTo(f.poly[0].x, f.poly[0].y);
+          for (let k = 1; k < f.poly.length; k++) {
+            mctx.lineTo(f.poly[k].x, f.poly[k].y);
+          }
+          mctx.closePath();
+          mctx.clip();
+
+          const fg = mctx.createRadialGradient(f.x, f.y, 2, f.x, f.y, f.radius);
+          fg.addColorStop(0, `rgba(255, 232, 180, ${f.alpha})`);
+          fg.addColorStop(0.55, `rgba(255, 195, 110, ${f.alpha * 0.55})`);
+          fg.addColorStop(1, 'rgba(255, 174, 66, 0)');
+          mctx.fillStyle = fg;
+          mctx.beginPath();
+          mctx.arc(f.x, f.y, f.radius, 0, TWO_PI);
+          mctx.fill();
+          mctx.restore();
+        }
+      }
+
+      mctx.restore();
+    }
+
+    /**
      * Applies mask onto worldCanvas and draws result onto target main ctx.
      */
-    compositeToMain(mainCtx) {
-      if (!this.worldCtx || !this.maskCanvas) return;
+    compositeToMain(mainCtx, customMaskCanvas) {
+      const mask = customMaskCanvas || this.maskCanvas;
+      if (!this.worldCtx || !mask) return;
       this.worldCtx.save();
       this.worldCtx.setTransform(1, 0, 0, 1, 0, 0);
       this.worldCtx.globalCompositeOperation = 'destination-in';
-      this.worldCtx.drawImage(this.maskCanvas, 0, 0);
+      this.worldCtx.drawImage(mask, 0, 0);
       this.worldCtx.restore();
 
       mainCtx.save();
@@ -655,6 +925,11 @@
     computeBounceCeiling,
     updateBounceAlpha,
     pointInPolygon,
+    isPointLitByDirectFlash,
+    markSpottedHostages,
+    isSectorClearOfHostiles,
+    clampPointAlongSegment,
+    clampMuzzleOrigin,
     collectOpaqueSegments,
     getDoorLeafSegment,
     LightingRenderer,

@@ -206,3 +206,120 @@ test('Armory stat engine & save schema enforce attachment deltas, Lv 1-5 upgrade
   assert.equal(stdRun.suppressed, true);
   assert.equal(stdRun.magSize, 25);
 });
+
+test('Direct-flash enemy visibility: enemies in dim/bounced room stay hidden unless lit by flashlight cone or muzzle flash', () => {
+  const wallSegs = [{ x1: 240, y1: 0, x2: 240, y2: 400, kind: 'wall' }];
+  const conePoly = SC.Lighting.computeConePolygon(100, 200, 0, 0.35, 350, wallSegs);
+
+  const lightState = {
+    bodyX: 100,
+    bodyY: 200,
+    muzzleX: 100,
+    muzzleY: 200,
+    coneRange: 350,
+    conePoly,
+    flashlightOn: true,
+    insideRoom: { id: 'OFFICE', x: 0, y: 0, w: 400, h: 400, isClosedRoom: true },
+    bounceAlpha: 0.14,
+    flashes: [],
+  };
+
+  // Enemy inside same room & room-bounce area, behind or to the side of flashlight cone -> MUST stay hidden
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(70, 200, lightState), false);
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(150, 320, lightState), false);
+
+  // Enemy behind opaque wall -> MUST stay hidden even along aim angle
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(280, 200, lightState), false);
+
+  // Enemy directly inside unobstructed flashlight cone -> visible
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(180, 200, lightState), true);
+
+  // Turning flashlight OFF hides enemy even straight ahead
+  const lightOffState = { ...lightState, flashlightOn: false, conePoly: null };
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(180, 200, lightOffState), false);
+
+  // Active muzzle flash with LOS illuminates enemy briefly even with flashlight OFF
+  const flashPoly = SC.Lighting.computeOmniPolygon(140, 200, 120, wallSegs);
+  const flashState = {
+    ...lightOffState,
+    flashes: [{ x: 140, y: 200, radius: 120, alpha: 0.85, poly: flashPoly }],
+  };
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(180, 200, flashState), true);
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(280, 200, flashState), false);
+});
+
+test('Muzzle clamping prevents seeing or shooting through closed doors and thin walls when pressed flush', () => {
+  // Horizontal closed door at y = 200 spanning x = [100, 148]
+  const closedDoor = {
+    hingeX: 100,
+    hingeY: 200,
+    baseAngle: 0,
+    currentAngle: 0,
+    width: 48,
+    length: 46,
+    isOpen: false,
+    breached: false,
+  };
+  const doorSeg = SC.Lighting.getDoorLeafSegment(closedDoor);
+  // Closed door segment must overlap doorframe jambs with zero latch crack
+  assert.ok(doorSeg.x1 < 100, 'Closed door hinge must overlap doorframe');
+  assert.ok(doorSeg.x2 > 148, 'Closed door latch must overlap opposite doorframe');
+
+  const segs = [
+    { x1: 0, y1: 200, x2: 100, y2: 200, kind: 'wall' },
+    doorSeg,
+    { x1: 148, y1: 200, x2: 300, y2: 200, kind: 'wall' },
+  ];
+
+  // Player body pressed flush against south side of closed door (y = 213), aiming straight north (-PI/2) with 28px rifle muzzle
+  const origin = SC.Lighting.clampMuzzleOrigin(124, 213, -Math.PI / 2, 0, 0, 28, segs);
+  assert.equal(origin.muzzleBlocked, true);
+  assert.ok(origin.muzzleY > 200.5, `Muzzle poked through closed door to y=${origin.muzzleY}`);
+
+  // Casting flashlight cone from clamped muzzle MUST NOT emit any vertex past y = 200
+  const cone = SC.Lighting.computeConePolygon(origin.muzzleX, origin.muzzleY, -Math.PI / 2, 0.45, 360, segs);
+  for (const pt of cone) {
+    assert.ok(pt.y >= 199.9, `Flashlight leaked past closed door to y=${pt.y}`);
+  }
+
+  // Leaning directly into a vertical wall at x = 200 must also clamp torso & muzzle strictly to player side
+  const vWall = [{ x1: 200, y1: 0, x2: 200, y2: 400, kind: 'wall' }];
+  const leanOrigin = SC.Lighting.clampMuzzleOrigin(187, 200, 0, 18, 0, 26, vWall);
+  assert.ok(leanOrigin.torsoX < 199, `Lean torso clipped through wall to x=${leanOrigin.torsoX}`);
+  assert.ok(leanOrigin.muzzleX < 199, `Lean muzzle clipped through wall to x=${leanOrigin.muzzleX}`);
+});
+
+test('Hostage spotting persists after first flash and cleared sectors confirm only with zero living hostiles', () => {
+  const civs = [
+    { id: 'c1', x: 180, y: 200, alive: true, spotted: false },
+    { id: 'c2', x: 60, y: 200, alive: true, spotted: false },
+  ];
+  const conePoly = SC.Lighting.computeConePolygon(100, 200, 0, 0.35, 300, []);
+  const litState = { flashlightOn: true, conePoly, flashes: [] };
+
+  // First sweep lights c1, leaves c2 unspotted
+  const newly1 = SC.Lighting.markSpottedHostages(civs, litState);
+  assert.equal(newly1.length, 1);
+  assert.equal(civs[0].spotted, true);
+  assert.equal(civs[1].spotted, false);
+
+  // Turning flashlight away keeps c1 permanently spotted
+  const darkState = { flashlightOn: false, conePoly: null, flashes: [] };
+  const newly2 = SC.Lighting.markSpottedHostages(civs, darkState);
+  assert.equal(newly2.length, 0);
+  assert.equal(civs[0].spotted, true);
+
+  // Sector clear check accounts for both assigned sectorId and roaming hostiles standing inside bounds
+  const room = { id: 'R1', x: 0, y: 0, w: 200, h: 200 };
+  const enemies = [
+    { alive: true, sectorId: 'R1', x: 50, y: 50 },
+    { alive: true, sectorId: 'R2', x: 120, y: 120 }, // roamer physically inside R1!
+  ];
+  assert.equal(SC.Lighting.isSectorClearOfHostiles(room, enemies), false);
+  enemies[0].alive = false;
+  assert.equal(SC.Lighting.isSectorClearOfHostiles(room, enemies), false, 'Roamer inside room must block clear');
+  enemies[1].alive = false;
+  assert.equal(SC.Lighting.isSectorClearOfHostiles(room, enemies), true);
+});
+
+

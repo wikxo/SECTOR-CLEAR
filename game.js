@@ -408,6 +408,69 @@
   }
 
   /**
+   * Draws a crisp tactical cyan corner-bracket marker and subtle HOSTAGE label
+   * on civilians that have been illuminated and identified at least once.
+   */
+  function drawHostageMarker(ctx, civ, time) {
+    const pulse = 0.78 + Math.sin(time * 3.4 + (civ.cowerPhase || 0)) * 0.16;
+    const r = 17;
+    const arm = 5.5;
+
+    ctx.save();
+    ctx.translate(civ.x, civ.y);
+
+    // Soft cyan tactical halo ring
+    ctx.strokeStyle = `rgba(92, 200, 255, ${0.28 * pulse})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(0, 0, r - 2.5, 0, TWO_PI);
+    ctx.stroke();
+
+    // 4 L-shaped tactical corner brackets
+    ctx.strokeStyle = `rgba(116, 214, 255, ${0.88 * pulse})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    // Top-left
+    ctx.moveTo(-r, -r + arm);
+    ctx.lineTo(-r, -r);
+    ctx.lineTo(-r + arm, -r);
+    // Top-right
+    ctx.moveTo(r - arm, -r);
+    ctx.lineTo(r, -r);
+    ctx.lineTo(r, -r + arm);
+    // Bottom-right
+    ctx.moveTo(r, r - arm);
+    ctx.lineTo(r, r);
+    ctx.lineTo(r - arm, r);
+    // Bottom-left
+    ctx.moveTo(-r + arm, r);
+    ctx.lineTo(-r, r);
+    ctx.lineTo(-r, r - arm);
+    ctx.stroke();
+
+    // Crisp HOSTAGE micro-label above bracket
+    const label = 'HOSTAGE';
+    ctx.font = '600 8.5px "JetBrains Mono", "Fira Code", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(label).width;
+    const bw = tw + 8;
+    const bh = 12;
+    const by = -r - 10;
+
+    ctx.fillStyle = 'rgba(7, 13, 20, 0.78)';
+    ctx.fillRect(-bw * 0.5, by - bh * 0.5, bw, bh);
+    ctx.strokeStyle = `rgba(92, 200, 255, ${0.55 * pulse})`;
+    ctx.lineWidth = 0.85;
+    ctx.strokeRect(-bw * 0.5, by - bh * 0.5, bw, bh);
+
+    ctx.fillStyle = `rgba(154, 228, 255, ${0.95 * pulse})`;
+    ctx.fillText(label, 0, by + 0.4);
+
+    ctx.restore();
+  }
+
+  /**
    * Draws realistic storytelling room props.
    */
   function drawProps(ctx, level, time) {
@@ -2250,16 +2313,21 @@
     /* ======================================================================
        BALLISTICS & WEAPON FIRING
        ====================================================================== */
-    _computePlayerMuzzleOrigin() {
+    _computePlayerMuzzleOrigin(opaqueSegments) {
       const p = this.player;
       const perpX = -Math.sin(p.angle);
       const perpY = Math.cos(p.angle);
       const leanDist = this.leanAmount * 18; // ~16-20px lateral shift around doorframe
-      const torsoX = p.x + perpX * leanDist;
-      const torsoY = p.y + perpY * leanDist;
-      const muzzleX = torsoX + Math.cos(p.angle) * this.weaponStats.muzzleLen;
-      const muzzleY = torsoY + Math.sin(p.angle) * this.weaponStats.muzzleLen;
-      return { leanOffsetX: perpX * leanDist, leanOffsetY: perpY * leanDist, torsoX, torsoY, muzzleX, muzzleY };
+      const segs = opaqueSegments || SC.Lighting.collectOpaqueSegments(this.level);
+      return SC.Lighting.clampMuzzleOrigin(
+        p.x,
+        p.y,
+        p.angle,
+        perpX * leanDist,
+        perpY * leanDist,
+        this.weaponStats.muzzleLen,
+        segs
+      );
     }
 
     _firePlayerWeapon(opaqueSegments) {
@@ -2283,7 +2351,7 @@
       p.recoilOffset = Math.min(7.5, p.recoilOffset + ws.recoilKick);
       this.camera.shakeTrauma = Math.min(1, this.camera.shakeTrauma + ws.recoilKick * 0.085);
 
-      const origin = this._computePlayerMuzzleOrigin();
+      const origin = this._computePlayerMuzzleOrigin(opaqueSegments);
       SC.Audio.playWeaponShot(ws.weaponId, ws.suppressed, p.insideRoom !== null, 1.0);
 
       // Brief ~0.08s 360-degree muzzle flash polygon (shrunk by Flash Hider / Suppressor)
@@ -2430,21 +2498,47 @@
           this.save.sweepStats.totalHostiles++;
           if (isCleanBreach) this.save.sweepStats.totalCleanBreaches++;
 
-          this._checkSweepSectorAndFloorClear(e.sectorId);
+          this._checkSweepSectorAndFloorClear(e.sectorId, e.x, e.y);
           SC.Armory.writeSave(this.save);
+        } else if (this.mode === 'speedrun' && this.level) {
+          this._checkSectorClearedInPlace(e.sectorId, e.x, e.y);
         }
       }
     }
 
-    _checkSweepSectorAndFloorClear(sectorId) {
+    _checkSectorClearedInPlace(sectorId, ex, ey) {
+      if (!this.level) return;
+      const candidates = new Set();
+      const assigned = this.level.sectors.find((s) => s.id === sectorId);
+      if (assigned) candidates.add(assigned);
+      if (ex != null && ey != null) {
+        const atPos = SC.Lighting.findSectorAtPoint(ex, ey, this.level.sectors);
+        if (atPos) candidates.add(atPos);
+      }
+      for (const sec of candidates) {
+        if (!sec.cleared && SC.Lighting.isSectorClearOfHostiles(sec, this.level.enemies)) {
+          sec.cleared = true;
+          if (sec.clearLightAlpha == null) sec.clearLightAlpha = 0;
+        }
+      }
+    }
+
+    _checkSweepSectorAndFloorClear(sectorId, ex, ey) {
       if (!this.level || this.mode !== 'sweep') return;
 
-      // Check if that sector now has 0 living hostiles
-      const sec = this.level.sectors.find((s) => s.id === sectorId);
-      if (sec && !sec.cleared) {
-        const leftInSec = this.level.enemies.some((e) => e.alive && e.sectorId === sectorId);
-        if (!leftInSec) {
+      // Check both the hostile's home sector and the sector where they went down
+      const candidates = new Set();
+      const assigned = this.level.sectors.find((s) => s.id === sectorId);
+      if (assigned) candidates.add(assigned);
+      if (ex != null && ey != null) {
+        const atPos = SC.Lighting.findSectorAtPoint(ex, ey, this.level.sectors);
+        if (atPos) candidates.add(atPos);
+      }
+
+      for (const sec of candidates) {
+        if (sec && !sec.cleared && SC.Lighting.isSectorClearOfHostiles(sec, this.level.enemies)) {
           sec.cleared = true;
+          if (sec.clearLightAlpha == null) sec.clearLightAlpha = 0;
           const secBonus = Math.round(20 * this.level.difficulty.scMult);
           this.sweepRun.sectorsCleared++;
           this.sweepRun.creditsEarned += secBonus;
@@ -2629,8 +2723,9 @@
       const distGain = clamp(1 - dist / 650, 0.15, 0.85);
       SC.Audio.playWeaponShot(e.weapon, false, false, distGain);
 
-      const mx = e.x + Math.cos(e.angle) * 20;
-      const my = e.y + Math.sin(e.angle) * 20;
+      const enemyOrigin = SC.Lighting.clampMuzzleOrigin(e.x, e.y, e.angle, 0, 0, 20, opaqueSegments);
+      const mx = enemyOrigin.muzzleX;
+      const my = enemyOrigin.muzzleY;
 
       // Enemy muzzle flash briefly illuminates their immediate surroundings!
       const fr = 95;
@@ -3024,7 +3119,7 @@
       const bounceCeiling = SC.Lighting.computeBounceCeiling(this.save.settings, ws, this.level.modifier);
       p.bounceAlpha = SC.Lighting.updateBounceAlpha(p.bounceAlpha, p.insideRoom, p.flashlightOn, bounceCeiling, dt);
 
-      // Update current sector badge & Speedrun split deltas
+      // Update current sector badge, empty-room clear confirmation & Speedrun split deltas
       const curSec = SC.Lighting.findSectorAtPoint(p.x, p.y, this.level.sectors);
       if (curSec && curSec.id !== p.currentSectorId) {
         p.currentSectorId = curSec.id;
@@ -3036,6 +3131,27 @@
           this.srCurrentSplits.push({ sectorId: curSec.id, time: Number(this.srTimer.toFixed(3)), delta });
           this.srLastSplitDelta = delta;
         }
+      }
+
+      // Confirm empty closed rooms / cleared rooms once the operator steps inside and checks them
+      if (
+        p.insideRoom &&
+        !p.insideRoom.cleared &&
+        p.insideRoom.archetype !== 'LOBBY' &&
+        SC.Lighting.isSectorClearOfHostiles(p.insideRoom, this.level.enemies)
+      ) {
+        p.insideRoom.visitTimer = (p.insideRoom.visitTimer || 0) + dt;
+        if (p.insideRoom.visitTimer >= 0.25) {
+          p.insideRoom.cleared = true;
+          if (p.insideRoom.clearLightAlpha == null) p.insideRoom.clearLightAlpha = 0;
+          this._showToast(`ROOM CLEAR: ${p.insideRoom.id}`, 'success');
+        }
+      }
+
+      // Smoothly ramp overhead lights ON for confirmed cleared rooms
+      for (const sec of this.level.sectors) {
+        const targetClearLight = sec.cleared ? 0.56 : 0;
+        sec.clearLightAlpha = damp(sec.clearLightAlpha || 0, targetClearLight, 6.5, dt);
       }
 
       // 10. Speedrun Timer & Ghost Frame Recording
@@ -3202,8 +3318,9 @@
       ctx.fillStyle = '#050608';
       ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
-      // Compute raycasted visibility cone from (leaned) muzzle origin
-      const origin = this._computePlayerMuzzleOrigin();
+      // Compute wall- & closed-door-clamped (leaned) muzzle origin so light never pokes through doors/walls
+      const opaqueSegments = SC.Lighting.collectOpaqueSegments(this.level);
+      const origin = this._computePlayerMuzzleOrigin(opaqueSegments);
       const sprinting =
         (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
         (this.keys.has('KeyW') || this.keys.has('KeyS') || this.keys.has('KeyA') || this.keys.has('KeyD') ||
@@ -3211,27 +3328,9 @@
 
       const effHalfFov = ws.coneHalfAngle * (sprinting ? 0.78 : 1.0);
       const effRange = ws.coneRange * (sprinting ? 0.72 : 1.0);
-      const opaqueSegments = SC.Lighting.collectOpaqueSegments(this.level);
       const conePoly = p.flashlightOn
         ? SC.Lighting.computeConePolygon(origin.muzzleX, origin.muzzleY, p.angle, effHalfFov, effRange, opaqueSegments)
         : null;
-
-      // Enemy faint flashlight cones (strictly visible only when enemy has LOS to player — never leaks through solid walls)
-      const enemyCones = [];
-      for (const e of this.level.enemies) {
-        if (!e.alive || e.state === 'STUNNED') continue;
-        if (Math.hypot(e.x - p.x, e.y - p.y) > 420) continue;
-        if (!SC.Lighting.hasLineOfSight(p.x, p.y, e.x, e.y, opaqueSegments)) continue;
-        const ex = e.x + Math.cos(e.angle) * 16;
-        const ey = e.y + Math.sin(e.angle) * 16;
-        const erange = 145;
-        enemyCones.push({
-          x: ex,
-          y: ey,
-          range: erange,
-          poly: SC.Lighting.computeConePolygon(ex, ey, e.angle, 0.32, erange, opaqueSegments),
-        });
-      }
 
       // Room bounce cover props & open doorway drop-off references
       const roomCoverProps = p.insideRoom
@@ -3245,6 +3344,18 @@
           )
         : [];
 
+      const activeFlashes = this.flashes.map((f) => ({
+        x: f.x,
+        y: f.y,
+        radius: f.radius,
+        alpha: f.alpha * (f.life / f.maxLife),
+        poly: f.poly,
+      }));
+
+      const selfHaloPoly = p.flashlightOn
+        ? SC.Lighting.computeOmniPolygon(p.x, p.y, 44, opaqueSegments)
+        : null;
+
       const lightState = {
         bodyX: p.x,
         bodyY: p.y,
@@ -3253,52 +3364,107 @@
         aimAngle: p.angle,
         coneRange: effRange,
         conePoly,
+        selfHaloPoly,
         flashlightOn: p.flashlightOn,
         capacitorPower: p.capacitor,
         insideRoom: p.insideRoom,
         bounceAlpha: p.bounceAlpha,
         roomCoverProps,
         openRoomDoors,
-        flashes: this.flashes.map((f) => ({
-          x: f.x,
-          y: f.y,
-          radius: f.radius,
-          alpha: f.alpha * (f.life / f.maxLife),
-          poly: f.poly,
-        })),
-        enemyCones,
+        flashes: activeFlashes,
+        // Enemies never self-illuminate in darkness; they only reveal when hit by flash
+        enemyCones: [],
+        clearedSectors: [],
+        spottedHostages: [],
       };
 
-      // PASS 2 & 3: Offscreen World Layer + Strictly Masked Hardcore Composition
-      this.lighting.renderMask(this.dpr, this.camera, lightState);
+      // Mark hostages permanently once lit by direct flash for the first time
+      SC.Lighting.markSpottedHostages(this.level.civilians, lightState);
 
+      // Populate confirmed cleared rooms & spotted hostage soft floor lights
+      lightState.clearedSectors = this.level.sectors
+        .filter((s) => {
+          if (s.archetype === 'STAIRWELL' && !this.level.stairwellUnlocked) return false;
+          return s.cleared || (s.clearLightAlpha || 0) > 0.004;
+        })
+        .map((s) => ({
+          x: s.x,
+          y: s.y,
+          w: s.w,
+          h: s.h,
+          clearLightAlpha: s.clearLightAlpha != null ? s.clearLightAlpha : s.cleared ? 0.56 : 0,
+        }));
+      lightState.spottedHostages = this.level.civilians.filter((c) => c.alive && c.spotted);
+
+      // Build environment mask (cleared rooms + spotted hostage glow + bounce + cone + flashes + self-halo)
+      // and strict direct-flash entity mask (cone + flashes ONLY)
+      this.lighting.renderMask(this.dpr, this.camera, lightState);
+      this.lighting.renderDirectFlashMask(this.dpr, this.camera, lightState);
+
+      const ROOM_AMBIENT_ALPHA = 0.16;
+
+      // PASS 2A: Room Architecture onto offscreen worldCanvas (NO enemies/civilians)
       wctx.setTransform(1, 0, 0, 1, 0, 0);
       wctx.clearRect(0, 0, this.lighting.width, this.lighting.height);
       wctx.save();
       wctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       this.camera.applyTransform(wctx);
 
-      // 3.1 Procedural Floor Textures per sector
+      // 2.1 Procedural Floor Textures per sector
       for (const sec of this.level.sectors) {
         wctx.fillStyle = SC.Textures.getFloorPattern(sec.archetype);
         wctx.fillRect(sec.x, sec.y, sec.w, sec.h);
       }
 
-      // 3.2 Persistent Floor Decals
+      // 2.2 Persistent Floor Decals
       SC.Textures.drawDecals(wctx, this.decals);
 
-      // 3.3 Soft 6-10px AO Drop Shadows along wall bases
+      // 2.3 Soft 6-10px AO Drop Shadows along wall bases
       drawWallAO(wctx, this.level.walls);
 
-      // 3.4 Room Storytelling Props
+      // 2.4 Room Storytelling Props
       drawProps(wctx, this.level, this.elapsedTime);
 
-      // 3.5 Hinged Doors
+      // 2.5 Hinged Doors
       drawDoors(wctx, this.level.doors);
 
-      // 3.6 Entities (Hostiles, Civilians, Player Operator)
+      // Blit very dimly visible room layout onto main canvas (enemies & civilians strictly excluded)
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = ROOM_AMBIENT_ALPHA;
+      ctx.drawImage(this.lighting.worldCanvas, 0, 0);
+      ctx.restore();
+
+      // PASS 2B: Add Player Operator & Composite Illuminated Room + Player via full environment mask
+      const barrelTuck = Math.min(11, Math.max(0, ws.muzzleLen - origin.effectiveMuzzleLen));
+      drawTacticalOperator(wctx, {
+        x: p.x,
+        y: p.y,
+        angle: p.angle,
+        leanOffsetX: origin.leanOffsetX,
+        leanOffsetY: origin.leanOffsetY,
+        stridePhase: p.stridePhase,
+        recoilOffset: p.recoilOffset + barrelTuck,
+        weaponId: ws.weaponId,
+        loadout: ws.loadout,
+        isPlayer: true,
+        torsoColor: '#434f3f',
+        helmetColor: '#282e35',
+        accentColor: '#313a2e',
+      });
+      wctx.restore();
+
+      this.lighting.compositeToMain(ctx);
+
+      // PASS 3A: Strictly Direct-Flash Entities (Enemies & Unspotted Civilians — invisible unless lit by flash)
+      wctx.setTransform(1, 0, 0, 1, 0, 0);
+      wctx.clearRect(0, 0, this.lighting.width, this.lighting.height);
+      wctx.save();
+      wctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.camera.applyTransform(wctx);
+
       for (const c of this.level.civilians) {
-        if (!c.alive) continue;
+        if (!c.alive || c.spotted) continue;
         drawCivilian(wctx, c, this.elapsedTime);
       }
 
@@ -3323,37 +3489,51 @@
         });
         wctx.restore();
       }
+      wctx.restore();
 
-      drawTacticalOperator(wctx, {
-        x: p.x,
-        y: p.y,
-        angle: p.angle,
-        leanOffsetX: origin.leanOffsetX,
-        leanOffsetY: origin.leanOffsetY,
-        stridePhase: p.stridePhase,
-        recoilOffset: p.recoilOffset,
-        weaponId: ws.weaponId,
-        loadout: ws.loadout,
-        isPlayer: true,
-        torsoColor: '#434f3f',
-        helmetColor: '#282e35',
-        accentColor: '#313a2e',
-      });
+      this.lighting.compositeToMain(ctx, this.lighting.entityMaskCanvas);
 
-      // 3.7 2.5D Extruded Walls
+      // PASS 3A2: Spotted Hostages stay slightly lighted even outside direct flashlight cone
+      if (lightState.spottedHostages.length) {
+        ctx.save();
+        ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+        this.camera.applyTransform(ctx);
+        for (const c of lightState.spottedHostages) {
+          const directLit = SC.Lighting.isPointLitByDirectFlash(c.x, c.y, lightState);
+          ctx.globalAlpha = directLit ? 1.0 : 0.64;
+          drawCivilian(ctx, c, this.elapsedTime);
+        }
+        ctx.restore();
+      }
+
+      // PASS 3B: 2.5D Extruded Walls (subtle dim ambient + lit cap) & Volumetric Cone Atmosphere above entities
+      ctx.save();
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.camera.applyTransform(ctx);
+      ctx.globalAlpha = ROOM_AMBIENT_ALPHA;
+      drawWalls25D(ctx, this.level.walls);
+      ctx.restore();
+
+      wctx.setTransform(1, 0, 0, 1, 0, 0);
+      wctx.clearRect(0, 0, this.lighting.width, this.lighting.height);
+      wctx.save();
+      wctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.camera.applyTransform(wctx);
       drawWalls25D(wctx, this.level.walls);
-
-      // 3.8 Volumetric Cone Tint & Drifting Dust Motes (exclusively inside direct flashlight cone)
       this.lighting.drawConeAtmosphere(wctx, lightState);
       wctx.restore();
 
-      // Composite strictly masked world onto pitch-black main canvas
       this.lighting.compositeToMain(ctx);
 
       // PASS 4: Additive World FX (Above Mask, Below UI)
       ctx.save();
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       this.camera.applyTransform(ctx);
+
+      // Tactical Cyan Markers on Spotted Hostages
+      for (const c of lightState.spottedHostages) {
+        drawHostageMarker(ctx, c, this.elapsedTime);
+      }
 
       // Speedrun PB Ghost Replay (faint pale-cyan translucent flashlight cone; never lights hidden geometry)
       if (this.mode === 'speedrun' && this.ghostEnabled && this.srStarted) {
