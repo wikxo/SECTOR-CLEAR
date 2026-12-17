@@ -2299,7 +2299,7 @@
       this._spawnParticles(door.cx, door.cy, breachDir, 14, '#7d6246', 140, 0.35);
 
       // Loud breach alerts nearby hostiles through walls based on noise level
-      this._alertEnemiesByNoise(door.cx, door.cy, 440, false);
+      this._alertEnemiesByNoise(door.cx, door.cy, 320, false);
 
       // Stun any hostile standing directly behind the breached door (~1.8s)
       let stunnedAny = false;
@@ -2322,14 +2322,15 @@
     _alertEnemiesByNoise(nx, ny, radius, isGunshot, opaqueSegments) {
       if (!this.level || !radius || radius <= 0) return [];
       const segs = opaqueSegments || SC.Lighting.collectOpaqueSegments(this.level);
+      const openRange = SC.Stealth.computeEffectiveHearingRange(radius, 0);
 
-      if (radius >= 90) {
+      if (openRange >= 65) {
         if (this.noiseRings.length > 14) this.noiseRings.shift();
-        const maxLife = isGunshot ? 0.52 : 0.36;
+        const maxLife = isGunshot ? 0.48 : 0.34;
         this.noiseRings.push({
           x: nx,
           y: ny,
-          maxRadius: Math.min(radius, 520),
+          maxRadius: Math.min(openRange, 440),
           life: maxLife,
           maxLife,
           isGunshot: !!isGunshot,
@@ -2749,7 +2750,7 @@
         }
 
         const awareness = e.awareness || 0;
-        const telegraphDuration = clamp(baseTelegraphDuration * (1 - 0.42 * awareness), 0.14, 0.72);
+        const telegraphDuration = clamp(baseTelegraphDuration * (1 - 0.22 * awareness), 0.24, 0.72);
 
         const dx = p.x - e.x;
         const dy = p.y - e.y;
@@ -2757,12 +2758,12 @@
         const angleToPlayer = Math.atan2(dy, dx);
         const angleDiff = Math.abs(SC.Lighting.normalizeAngle(angleToPlayer - e.angle));
 
-        // Detection range & FOV expand significantly when enemy awareness is elevated
+        // Detection range & FOV expand when enemy awareness is elevated
         const baseDetectRange = p.flashlightOn ? 380 : 125;
         const baseFovHalf = p.flashlightOn ? 1.12 : 0.72;
-        const detectRange = baseDetectRange * (1 + 0.35 * awareness);
-        const fovHalf = Math.min(1.55, baseFovHalf * (1 + 0.28 * awareness));
-        const peripheralRange = 75 + 35 * awareness;
+        const detectRange = baseDetectRange * (1 + 0.28 * awareness);
+        const fovHalf = Math.min(1.5, baseFovHalf * (1 + 0.22 * awareness));
+        const peripheralRange = 75 + 28 * awareness;
 
         const canSee =
           distToPlayer <= detectRange &&
@@ -2772,11 +2773,11 @@
         if (canSee) {
           e.awareness = Math.min(1.0, Math.max(e.awareness, 0.85) + dt * 0.4);
           e.minAwareness = Math.max(e.minAwareness || 0, 0.45);
-          e.angle = lerpAngle(e.angle, angleToPlayer, clamp(dt * (8.5 + 3.0 * awareness), 0, 1));
+          e.angle = lerpAngle(e.angle, angleToPlayer, clamp(dt * (7.5 + 2.0 * awareness), 0, 1));
           if (e.state !== 'TELEGRAPH' && e.state !== 'ENGAGE') {
             e.state = 'TELEGRAPH';
             e.telegraphTimer = telegraphDuration;
-            e.fireCooldown = 0.08;
+            e.fireCooldown = 0.12;
           }
         } else if (e.state === 'TELEGRAPH' || e.state === 'ENGAGE') {
           e.state = 'ALERT';
@@ -2901,7 +2902,7 @@
       const my = enemyOrigin.muzzleY;
 
       // Enemy gunfire also carries sound into nearby rooms
-      this._alertEnemiesByNoise(e.x, e.y, 480, true, opaqueSegments);
+      this._alertEnemiesByNoise(e.x, e.y, 360, true, opaqueSegments);
 
       // Enemy muzzle flash briefly illuminates their immediate surroundings!
       const fr = 95;
@@ -3236,7 +3237,7 @@
         if (p.footstepAcc >= footInterval) {
           p.footstepAcc = 0;
           SC.Audio.playFootstep(sprinting);
-          if (sprinting) this._alertEnemiesByNoise(p.x, p.y, 145, false);
+          if (sprinting) this._alertEnemiesByNoise(p.x, p.y, 115, false);
         }
       }
 
@@ -3541,9 +3542,8 @@
         poly: f.poly,
       }));
 
-      const selfHaloPoly = p.flashlightOn
-        ? SC.Lighting.computeOmniPolygon(p.x, p.y, 44, opaqueSegments)
-        : null;
+      const selfHaloRadius = p.flashlightOn ? 46 : 26;
+      const selfHaloPoly = SC.Lighting.computeOmniPolygon(p.x, p.y, selfHaloRadius, opaqueSegments);
 
       const lightState = {
         bodyX: p.x,
@@ -3554,6 +3554,7 @@
         coneRange: effRange,
         conePoly,
         selfHaloPoly,
+        selfHaloRadius,
         flashlightOn: p.flashlightOn,
         capacitorPower: p.capacitor,
         insideRoom: p.insideRoom,

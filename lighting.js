@@ -387,14 +387,20 @@
   }
 
   /**
-   * Pure check: returns true ONLY if (px, py) is illuminated by a direct flash source
-   * (active player flashlight cone polygon OR an active muzzle flash polygon).
-   * Dim ambient visibility, interior room bounce, and player self-halo NEVER reveal enemies.
+   * Pure check: returns true if (px, py) is illuminated by a direct flash source
+   * (active player flashlight cone polygon, raycast-clipped close-body halo,
+   * OR an active muzzle flash polygon).
+   * Dim ambient visibility and wide interior room bounce NEVER reveal enemies.
    */
   function isPointLitByDirectFlash(px, py, lightState) {
     if (!lightState) return false;
     if (lightState.flashlightOn && lightState.conePoly && lightState.conePoly.length >= 3) {
       if (pointInPolygon(px, py, lightState.conePoly)) {
+        return true;
+      }
+    }
+    if (lightState.selfHaloPoly && lightState.selfHaloPoly.length >= 3) {
+      if (pointInPolygon(px, py, lightState.selfHaloPoly)) {
         return true;
       }
     }
@@ -697,38 +703,51 @@
           mctx.closePath();
           mctx.clip();
         }
+        const haloR = lightState.selfHaloRadius || 44;
         const selfHalo = mctx.createRadialGradient(
           lightState.bodyX,
           lightState.bodyY,
           4,
           lightState.bodyX,
           lightState.bodyY,
-          42
+          haloR
         );
-        selfHalo.addColorStop(0, `rgba(255, 244, 220, ${0.88 * capFlicker})`);
-        selfHalo.addColorStop(0.55, `rgba(255, 240, 210, ${0.46 * capFlicker})`);
+        selfHalo.addColorStop(0, `rgba(255, 244, 220, ${0.9 * capFlicker})`);
+        selfHalo.addColorStop(0.58, `rgba(255, 240, 210, ${0.48 * capFlicker})`);
         selfHalo.addColorStop(1, 'rgba(255, 244, 220, 0)');
         mctx.fillStyle = selfHalo;
         mctx.beginPath();
-        mctx.arc(lightState.bodyX, lightState.bodyY, 42, 0, TWO_PI);
+        mctx.arc(lightState.bodyX, lightState.bodyY, haloR, 0, TWO_PI);
         mctx.fill();
         mctx.restore();
       } else if (lightState.bodyX != null) {
-        // Flashlight OFF: barely perceptible 18px ultra-dim NV/outline cue around boots only
+        // Flashlight OFF: subtle raycast-clipped close-proximity outline cue around body only
+        const microR = lightState.selfHaloRadius || 26;
+        mctx.save();
+        if (lightState.selfHaloPoly && lightState.selfHaloPoly.length >= 3) {
+          mctx.beginPath();
+          mctx.moveTo(lightState.selfHaloPoly[0].x, lightState.selfHaloPoly[0].y);
+          for (let i = 1; i < lightState.selfHaloPoly.length; i++) {
+            mctx.lineTo(lightState.selfHaloPoly[i].x, lightState.selfHaloPoly[i].y);
+          }
+          mctx.closePath();
+          mctx.clip();
+        }
         const micro = mctx.createRadialGradient(
           lightState.bodyX,
           lightState.bodyY,
           2,
           lightState.bodyX,
           lightState.bodyY,
-          24
+          microR
         );
-        micro.addColorStop(0, 'rgba(180, 190, 200, 0.14)');
+        micro.addColorStop(0, 'rgba(180, 190, 200, 0.16)');
         micro.addColorStop(1, 'rgba(0, 0, 0, 0)');
         mctx.fillStyle = micro;
         mctx.beginPath();
-        mctx.arc(lightState.bodyX, lightState.bodyY, 24, 0, TWO_PI);
+        mctx.arc(lightState.bodyX, lightState.bodyY, microR, 0, TWO_PI);
         mctx.fill();
+        mctx.restore();
       }
 
       // --- Mask Source C: Muzzle Flashes & Enemy Faint Cones ---
@@ -827,8 +846,9 @@
 
     /**
      * Draws a strict direct-flash mask onto this.entityMaskCtx for enemies & civilians.
-     * Contains ONLY the player's direct raycasted flashlight cone (when ON) and active
-     * muzzle flashes — ZERO ambient visibility, ZERO room bounce, ZERO back/self halo.
+     * Contains ONLY the player's direct raycasted flashlight cone (when ON), the raycast-clipped
+     * close-body halo around the player (so point-blank enemies stay lit without wall/door leak),
+     * and active muzzle flashes — ZERO ambient visibility and ZERO wide room bounce.
      */
     renderDirectFlashMask(dpr, camera, lightState) {
       const mctx = this.entityMaskCtx;
@@ -841,11 +861,12 @@
       mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       camera.applyTransform(mctx);
 
+      const capFlicker = lightState.capacitorPower != null ? lightState.capacitorPower : 1;
+
       if (lightState.flashlightOn && lightState.conePoly && lightState.conePoly.length >= 3) {
         const ox = lightState.muzzleX;
         const oy = lightState.muzzleY;
         const range = lightState.coneRange;
-        const capFlicker = lightState.capacitorPower != null ? lightState.capacitorPower : 1;
 
         mctx.save();
         mctx.beginPath();
@@ -863,6 +884,56 @@
         spill.addColorStop(1, 'rgba(214, 198, 168, 0)');
         mctx.fillStyle = spill;
         mctx.fillRect(ox - range, oy - range, range * 2, range * 2);
+        mctx.restore();
+      }
+
+      // Close-body halo clipped strictly to raycasted selfHaloPoly so point-blank enemies
+      // standing in the slightly lit area around the player body are visible, with zero wall/door bleed
+      if (lightState.bodyX != null && lightState.selfHaloPoly && lightState.selfHaloPoly.length >= 3) {
+        mctx.save();
+        mctx.beginPath();
+        mctx.moveTo(lightState.selfHaloPoly[0].x, lightState.selfHaloPoly[0].y);
+        for (let i = 1; i < lightState.selfHaloPoly.length; i++) {
+          mctx.lineTo(lightState.selfHaloPoly[i].x, lightState.selfHaloPoly[i].y);
+        }
+        mctx.closePath();
+        mctx.clip();
+
+        if (lightState.flashlightOn) {
+          const haloR = lightState.selfHaloRadius || 44;
+          const bodyHalo = mctx.createRadialGradient(
+            lightState.bodyX,
+            lightState.bodyY,
+            4,
+            lightState.bodyX,
+            lightState.bodyY,
+            haloR
+          );
+          bodyHalo.addColorStop(0, `rgba(255, 244, 220, ${0.94 * capFlicker})`);
+          bodyHalo.addColorStop(0.65, `rgba(255, 240, 210, ${0.62 * capFlicker})`);
+          bodyHalo.addColorStop(1, 'rgba(255, 244, 220, 0)');
+          mctx.fillStyle = bodyHalo;
+          mctx.beginPath();
+          mctx.arc(lightState.bodyX, lightState.bodyY, haloR, 0, TWO_PI);
+          mctx.fill();
+        } else {
+          const microR = lightState.selfHaloRadius || 26;
+          const microHalo = mctx.createRadialGradient(
+            lightState.bodyX,
+            lightState.bodyY,
+            2,
+            lightState.bodyX,
+            lightState.bodyY,
+            microR
+          );
+          microHalo.addColorStop(0, 'rgba(195, 206, 218, 0.42)');
+          microHalo.addColorStop(0.65, 'rgba(180, 192, 206, 0.22)');
+          microHalo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          mctx.fillStyle = microHalo;
+          mctx.beginPath();
+          mctx.arc(lightState.bodyX, lightState.bodyY, microR, 0, TWO_PI);
+          mctx.fill();
+        }
         mctx.restore();
       }
 
@@ -951,9 +1022,9 @@
   }
 
   function computeEffectiveHearingRange(noiseLevel, barriers) {
-    const base = Math.max(0, Number(noiseLevel) || 0);
+    const base = Math.max(0, Number(noiseLevel) || 0) * 0.72;
     const b = Math.max(0, barriers || 0);
-    const atten = b === 0 ? 1.0 : Math.max(0.45, Math.pow(0.78, b));
+    const atten = b === 0 ? 1.0 : Math.max(0.32, Math.pow(0.68, b));
     return base * atten;
   }
 
@@ -961,6 +1032,7 @@
     const alerted = [];
     if (!enemies || !enemies.length || noiseLevel <= 0) return alerted;
 
+    const maxOpenRange = computeEffectiveHearingRange(noiseLevel, 0);
     const alertedRooms = new Set();
 
     for (let i = 0; i < enemies.length; i++) {
@@ -968,7 +1040,7 @@
       if (!e || !e.alive || e.state === 'STUNNED') continue;
 
       const dist = Math.hypot(e.x - nx, e.y - ny);
-      if (dist > noiseLevel) continue; // fast reject before barrier count
+      if (dist > maxOpenRange) continue; // fast reject before barrier count
 
       const barriers = countSegmentBarriers(nx, ny, e.x, e.y, opaqueSegments);
       const effRange = computeEffectiveHearingRange(noiseLevel, barriers);

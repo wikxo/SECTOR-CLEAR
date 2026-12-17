@@ -207,9 +207,10 @@ test('Armory stat engine & save schema enforce attachment deltas, Lv 1-5 upgrade
   assert.equal(stdRun.magSize, 25);
 });
 
-test('Direct-flash enemy visibility: enemies in dim/bounced room stay hidden unless lit by flashlight cone or muzzle flash', () => {
-  const wallSegs = [{ x1: 240, y1: 0, x2: 240, y2: 400, kind: 'wall' }];
-  const conePoly = SC.Lighting.computeConePolygon(100, 200, 0, 0.35, 350, wallSegs);
+test('Direct-flash & close-body halo visibility: close enemies in body halo are lit, distant room-bounce & behind-wall enemies stay hidden', () => {
+  const wallSegs = [{ x1: 125, y1: 0, x2: 125, y2: 400, kind: 'wall' }];
+  const conePoly = SC.Lighting.computeConePolygon(100, 200, Math.PI, 0.35, 350, wallSegs);
+  const selfHaloPoly = SC.Lighting.computeOmniPolygon(100, 200, 46, wallSegs);
 
   const lightState = {
     bodyX: 100,
@@ -218,34 +219,41 @@ test('Direct-flash enemy visibility: enemies in dim/bounced room stay hidden unl
     muzzleY: 200,
     coneRange: 350,
     conePoly,
+    selfHaloPoly,
+    selfHaloRadius: 46,
     flashlightOn: true,
     insideRoom: { id: 'OFFICE', x: 0, y: 0, w: 400, h: 400, isClosedRoom: true },
     bounceAlpha: 0.14,
     flashes: [],
   };
 
-  // Enemy inside same room & room-bounce area, behind or to the side of flashlight cone -> MUST stay hidden
-  assert.equal(SC.Lighting.isPointLitByDirectFlash(70, 200, lightState), false);
-  assert.equal(SC.Lighting.isPointLitByDirectFlash(150, 320, lightState), false);
+  // Point-blank enemy right beside/behind player inside the 46px body halo (unobstructed LOS) -> MUST be lit
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(118, 215, lightState), true);
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(100, 168, lightState), true);
 
-  // Enemy behind opaque wall -> MUST stay hidden even along aim angle
-  assert.equal(SC.Lighting.isPointLitByDirectFlash(280, 200, lightState), false);
+  // Enemy just 30px away but on the OTHER side of the opaque wall at x = 125 -> MUST stay strictly hidden
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(130, 200, lightState), false);
+
+  // Enemy inside same room & room-bounce area OUTSIDE body halo and cone -> MUST stay hidden
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(100, 310, lightState), false);
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(50, 320, lightState), false);
 
   // Enemy directly inside unobstructed flashlight cone -> visible
-  assert.equal(SC.Lighting.isPointLitByDirectFlash(180, 200, lightState), true);
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(20, 200, lightState), true);
 
-  // Turning flashlight OFF hides enemy even straight ahead
-  const lightOffState = { ...lightState, flashlightOn: false, conePoly: null };
-  assert.equal(SC.Lighting.isPointLitByDirectFlash(180, 200, lightOffState), false);
+  // Turning flashlight OFF hides enemy 80px ahead (outside 26px off-halo)
+  const offHalo = SC.Lighting.computeOmniPolygon(100, 200, 26, wallSegs);
+  const lightOffState = { ...lightState, flashlightOn: false, conePoly: null, selfHaloPoly: offHalo, selfHaloRadius: 26 };
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(20, 200, lightOffState), false);
 
-  // Active muzzle flash with LOS illuminates enemy briefly even with flashlight OFF
-  const flashPoly = SC.Lighting.computeOmniPolygon(140, 200, 120, wallSegs);
+  // Active muzzle flash with LOS illuminates distant enemy briefly even with flashlight OFF
+  const flashPoly = SC.Lighting.computeOmniPolygon(60, 200, 120, wallSegs);
   const flashState = {
     ...lightOffState,
-    flashes: [{ x: 140, y: 200, radius: 120, alpha: 0.85, poly: flashPoly }],
+    flashes: [{ x: 60, y: 200, radius: 120, alpha: 0.85, poly: flashPoly }],
   };
-  assert.equal(SC.Lighting.isPointLitByDirectFlash(180, 200, flashState), true);
-  assert.equal(SC.Lighting.isPointLitByDirectFlash(280, 200, flashState), false);
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(20, 200, flashState), true);
+  assert.equal(SC.Lighting.isPointLitByDirectFlash(140, 200, flashState), false);
 });
 
 test('Muzzle clamping prevents seeing or shooting through closed doors and thin walls when pressed flush', () => {
@@ -361,8 +369,8 @@ test('Noise system: hearing range scales by weapon noise level, attenuates throu
 
   const effOpen = SC.Stealth.computeEffectiveHearingRange(500, 0);
   const effWall = SC.Stealth.computeEffectiveHearingRange(500, 1);
-  assert.equal(effOpen, 500);
-  assert.ok(effWall < effOpen && effWall >= 350, `Wall should attenuate hearing range (${effWall})`);
+  assert.equal(effOpen, 360);
+  assert.ok(effWall < effOpen && effWall >= 220 && effWall <= 260, `Wall should significantly attenuate hearing range (${effWall})`);
 
   // Enemy A is 250px away behind 1 wall in ROOM_B; Enemy B is his room-mate in ROOM_B (430px away, outside direct earshot);
   // Enemy C is far away in ROOM_C (650px away).
