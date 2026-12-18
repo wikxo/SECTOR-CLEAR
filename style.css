@@ -1222,6 +1222,140 @@ body[data-modal="open"] #game-canvas {
 }
 
 /* ==========================================================================
+   WAR THUNDER-STYLE KILL CAM LETTERBOX OVERLAY
+   ========================================================================== */
+.killcam-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 24;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.killcam-overlay.hidden {
+  display: none;
+}
+
+.killcam-bar {
+  width: 100%;
+  background: rgba(8, 10, 13, 0.92);
+  pointer-events: auto;
+}
+
+.killcam-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 24px;
+  border-bottom: 1px solid #262c34;
+}
+
+.killcam-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.killcam-tag {
+  color: #ef4444;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.killcam-sep {
+  color: #4b5563;
+}
+
+.killcam-killer-line {
+  color: #f0f2f5;
+  font-weight: 700;
+}
+
+.killcam-meta-line {
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: #9ba4ae;
+  white-space: nowrap;
+}
+
+.killcam-bar-bottom {
+  border-top: 1px solid #262c34;
+}
+
+.killcam-progress-track {
+  width: 100%;
+  height: 2px;
+  background: #1a2027;
+}
+
+.killcam-progress-fill {
+  height: 100%;
+  background: #ef4444;
+  transition: width 40ms linear;
+}
+
+.killcam-bottom-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 24px;
+}
+
+.killcam-legend {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  font-size: 10px;
+  letter-spacing: 0.11em;
+  color: #9ba4ae;
+}
+
+.killcam-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.kc-swatch {
+  display: inline-block;
+  width: 18px;
+  height: 2px;
+}
+
+.kc-swatch-fatal {
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.7);
+}
+
+.kc-swatch-recent {
+  height: 0;
+  border-top: 2px dashed #d99838;
+}
+
+.kc-swatch-pen {
+  width: 7px;
+  height: 7px;
+  background: #f5c451;
+  transform: rotate(45deg);
+}
+
+.killcam-skip-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+  border-color: #3c4550;
+}
+
+/* ==========================================================================
    RESPONSIVE BREAKPOINTS
    ========================================================================== */
 @media (max-width: 1040px) {

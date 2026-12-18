@@ -1833,6 +1833,312 @@
     return null;
   }
 
+  /* ========================================================================
+     PURE WAR THUNDER-STYLE KILL CAM ENGINE (SC.KillCam)
+     - Records incoming enemy hits with exact multi-segment ballistic paths
+     - Evaluates 3-phase camera pan (killer lock -> bullet flight -> impact/overview)
+     ======================================================================== */
+  const KILLCAM_DURATION_SEC = 4.0;
+  const KILLCAM_MAX_RECENT_HITS = 8;
+  const KILLCAM_RECENT_WINDOW_SEC = 15.0;
+
+  function _easeInOutCubic(t) {
+    const x = Math.max(0, Math.min(1, t));
+    return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  }
+
+  function _easeOutCubic(t) {
+    const x = Math.max(0, Math.min(1, t));
+    return 1 - Math.pow(1 - x, 3);
+  }
+
+  function formatArchetypeLabel(archetype, heavy) {
+    if (archetype === 'sweeper') return 'FLASHLIGHT PATROL';
+    if (archetype === 'flanker') return 'FLANKER';
+    if (archetype === 'standoff') return 'HOSTAGE TAKER';
+    if (archetype === 'roamer') return 'CORRIDOR PATROL';
+    if (heavy) return 'HEAVY HOSTILE';
+    return 'HOSTILE';
+  }
+
+  function formatWeaponLabel(weaponId) {
+    if (weaponId === 'm4a1') return 'M4A1';
+    if (weaponId === 'mp9s') return 'MP9';
+    if (weaponId === 'm1014') return 'M1014';
+    if (weaponId === 'usp45') return 'USP .45';
+    if (weaponId === 'p90') return 'P90';
+    return String(weaponId || 'RIFLE').toUpperCase();
+  }
+
+  function createHitHistory() {
+    return [];
+  }
+
+  function _computeSegmentsLength(segments) {
+    if (!segments || !segments.length) return 0;
+    let total = 0;
+    for (let i = 0; i < segments.length; i++) {
+      const s = segments[i];
+      total += Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+    }
+    return total;
+  }
+
+  function recordIncomingHit(history, hit) {
+    if (!Array.isArray(history) || !hit) return history || [];
+    const ts = hit.timestamp != null ? hit.timestamp : 0;
+    const segs = Array.isArray(hit.segments) && hit.segments.length
+      ? hit.segments.map((s) => ({
+          x1: s.x1,
+          y1: s.y1,
+          x2: s.x2,
+          y2: s.y2,
+          penetrated: !!s.penetrated,
+          material: s.material || null,
+          entryX: s.entryX != null ? s.entryX : null,
+          entryY: s.entryY != null ? s.entryY : null,
+          exitX: s.exitX != null ? s.exitX : null,
+          exitY: s.exitY != null ? s.exitY : null,
+        }))
+      : [
+          {
+            x1: hit.shooterX,
+            y1: hit.shooterY,
+            x2: hit.impactX,
+            y2: hit.impactY,
+            penetrated: false,
+            material: null,
+            entryX: null,
+            entryY: null,
+            exitX: null,
+            exitY: null,
+          },
+        ];
+
+    const record = {
+      shooterId: hit.shooterId || 'unknown',
+      shooterArchetype: hit.shooterArchetype || 'guard',
+      shooterHeavy: !!hit.shooterHeavy,
+      shooterWeapon: hit.shooterWeapon || 'mp9s',
+      shooterX: hit.shooterX,
+      shooterY: hit.shooterY,
+      impactX: hit.impactX,
+      impactY: hit.impactY,
+      damage: Math.round(hit.damage || 0),
+      isFatal: !!hit.isFatal,
+      penetratedMaterials: Array.isArray(hit.penetratedMaterials) ? hit.penetratedMaterials.slice() : [],
+      segments: segs,
+      totalLength: _computeSegmentsLength(segs),
+      timestamp: ts,
+    };
+
+    history.push(record);
+    // Prune stale hits outside the recent window while capping buffer size
+    const cutoff = ts - KILLCAM_RECENT_WINDOW_SEC;
+    while (history.length > 0 && history[0].timestamp < cutoff) {
+      history.shift();
+    }
+    while (history.length > KILLCAM_MAX_RECENT_HITS + 1) {
+      history.shift();
+    }
+    return history;
+  }
+
+  function selectRecentHitsForReplay(history, fatalTimestamp) {
+    if (!Array.isArray(history) || !history.length) return [];
+    const cutoff = (fatalTimestamp != null ? fatalTimestamp : 0) - KILLCAM_RECENT_WINDOW_SEC;
+    const out = [];
+    for (let i = 0; i < history.length; i++) {
+      const h = history[i];
+      if (!h || h.isFatal) continue;
+      if (h.timestamp >= cutoff) out.push(h);
+    }
+    return out.slice(-KILLCAM_MAX_RECENT_HITS);
+  }
+
+  function samplePolylineAtProgress(segments, progress) {
+    if (!segments || !segments.length) {
+      return { tipX: 0, tipY: 0, partialSegments: [], penetrationNodes: [] };
+    }
+    const clamped = Math.max(0, Math.min(1, progress));
+    const totalLen = _computeSegmentsLength(segments);
+    if (totalLen <= 0.0001) {
+      const s0 = segments[0];
+      return {
+        tipX: s0.x1,
+        tipY: s0.y1,
+        partialSegments: [],
+        penetrationNodes: [],
+      };
+    }
+
+    const targetDist = totalLen * clamped;
+    let accum = 0;
+    const partialSegments = [];
+    const penetrationNodes = [];
+    let tipX = segments[0].x1;
+    let tipY = segments[0].y1;
+
+    for (let i = 0; i < segments.length; i++) {
+      const s = segments[i];
+      const segLen = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+      if (segLen <= 0.0001) continue;
+
+      if (i > 0 && s.penetrated && accum <= targetDist) {
+        penetrationNodes.push({
+          x: s.entryX != null ? s.entryX : s.x1,
+          y: s.entryY != null ? s.entryY : s.y1,
+          material: s.material || 'drywall',
+        });
+      }
+
+      if (accum + segLen <= targetDist) {
+        partialSegments.push({ x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, penetrated: !!s.penetrated });
+        accum += segLen;
+        tipX = s.x2;
+        tipY = s.y2;
+      } else {
+        const frac = Math.max(0, Math.min(1, (targetDist - accum) / segLen));
+        tipX = s.x1 + (s.x2 - s.x1) * frac;
+        tipY = s.y1 + (s.y2 - s.y1) * frac;
+        if (frac > 0.001) {
+          partialSegments.push({ x1: s.x1, y1: s.y1, x2: tipX, y2: tipY, penetrated: !!s.penetrated });
+        }
+        break;
+      }
+    }
+
+    return { tipX, tipY, partialSegments, penetrationNodes };
+  }
+
+  function buildKillCamState(fatalShot, history, meta) {
+    const info = meta || {};
+    const recentHits = selectRecentHitsForReplay(history, fatalShot ? fatalShot.timestamp : 0);
+    const assisterSet = new Set();
+    for (let i = 0; i < recentHits.length; i++) {
+      const sid = recentHits[i].shooterId;
+      if (sid && (!fatalShot || sid !== fatalShot.shooterId)) {
+        assisterSet.add(sid);
+      }
+    }
+
+    const levelW = info.levelWidth || 1200;
+    const levelH = info.levelHeight || 900;
+    const viewW = info.viewW || 1280;
+    const viewH = info.viewH || 720;
+    // Zoom that frames the entire floor cleanly with room for top/bottom kill cam letterbox strips
+    const fitW = (viewW - 90) / Math.max(320, levelW);
+    const fitH = (viewH - 140) / Math.max(240, levelH);
+    const overviewZoom = Math.max(0.58, Math.min(0.95, Math.min(fitW, fitH)));
+
+    return {
+      active: true,
+      elapsed: 0,
+      duration: KILLCAM_DURATION_SEC,
+      mode: info.mode || 'sweep',
+      floorNumber: info.floorNumber || 1,
+      fatalShot,
+      recentHits,
+      assisterIds: Array.from(assisterSet),
+      levelCenterX: levelW * 0.5,
+      levelCenterY: levelH * 0.5,
+      overviewZoom,
+      impactSoundPlayed: false,
+      flightSoundPlayed: false,
+    };
+  }
+
+  function evaluateKillCamFrame(kc, elapsed) {
+    if (!kc || !kc.fatalShot) return null;
+    const t = Math.max(0, elapsed != null ? elapsed : kc.elapsed || 0);
+    const dur = kc.duration || KILLCAM_DURATION_SEC;
+    const fs = kc.fatalShot;
+
+    const lockEnd = 0.65;
+    const flightEnd = 2.25;
+
+    const killerX = fs.shooterX;
+    const killerY = fs.shooterY;
+    const victimX = fs.impactX;
+    const victimY = fs.impactY;
+
+    let phase = 'LOCK_ON';
+    let projectileProgress = 0;
+    let cameraX = killerX;
+    let cameraY = killerY;
+    let cameraZoom = 1.24;
+    let recentHitsAlpha = 0;
+    let impactPulse = 0;
+
+    if (t < lockEnd) {
+      phase = 'LOCK_ON';
+      const f = _easeOutCubic(t / lockEnd);
+      projectileProgress = 0;
+      cameraX = killerX;
+      cameraY = killerY;
+      cameraZoom = 1.15 + 0.11 * f;
+      recentHitsAlpha = f * 0.68;
+      impactPulse = 0;
+    } else if (t < flightEnd) {
+      phase = 'FLIGHT';
+      const f = _easeInOutCubic((t - lockEnd) / (flightEnd - lockEnd));
+      projectileProgress = f;
+      const sample = samplePolylineAtProgress(fs.segments, f);
+      cameraX = sample.tipX;
+      cameraY = sample.tipY;
+      cameraZoom = 1.26 - 0.16 * f;
+      recentHitsAlpha = 0.68;
+      impactPulse = 0;
+    } else {
+      phase = 'IMPACT';
+      const post = Math.max(0, Math.min(1, (t - flightEnd) / Math.max(0.01, dur - flightEnd)));
+      const settle = _easeOutCubic(Math.min(1, post * 1.45));
+      projectileProgress = 1;
+      // Blend from victim impact toward whole-floor overview centered between floor center & engagement midpoint
+      const engageX = (killerX + victimX) * 0.5;
+      const engageY = (killerY + victimY) * 0.5;
+      const targetX = engageX * 0.45 + (kc.levelCenterX || engageX) * 0.55;
+      const targetY = engageY * 0.45 + (kc.levelCenterY || engageY) * 0.55;
+      cameraX = victimX + (targetX - victimX) * settle;
+      cameraY = victimY + (targetY - victimY) * settle;
+      cameraZoom = 1.10 + ((kc.overviewZoom || 0.78) - 1.10) * settle;
+      recentHitsAlpha = 0.76;
+      impactPulse = Math.max(0, 1 - (t - flightEnd) / 0.85);
+    }
+
+    const sampled = samplePolylineAtProgress(fs.segments, projectileProgress);
+
+    return {
+      phase,
+      progress: Math.max(0, Math.min(1, t / dur)),
+      projectileProgress,
+      tipX: sampled.tipX,
+      tipY: sampled.tipY,
+      partialSegments: sampled.partialSegments,
+      penetrationNodes: sampled.penetrationNodes,
+      cameraX,
+      cameraY,
+      cameraZoom,
+      recentHitsAlpha,
+      impactPulse,
+      done: t >= dur,
+    };
+  }
+
+  SC.KillCam = {
+    DURATION_SEC: KILLCAM_DURATION_SEC,
+    MAX_RECENT_HITS: KILLCAM_MAX_RECENT_HITS,
+    RECENT_WINDOW_SEC: KILLCAM_RECENT_WINDOW_SEC,
+    formatArchetypeLabel,
+    formatWeaponLabel,
+    createHitHistory,
+    recordIncomingHit,
+    selectRecentHitsForReplay,
+    samplePolylineAtProgress,
+    buildKillCamState,
+    evaluateKillCamFrame,
+  };
+
   SC.Tactics = {
     computeSweeperCone,
     isPointInEnemyCone,

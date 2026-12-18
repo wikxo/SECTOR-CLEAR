@@ -915,6 +915,10 @@
       this._corpseSeq = 0;
       this._stealthToastCd = 0;
 
+      // War Thunder-style Kill Cam state & incoming hit recorder
+      this.incomingHitHistory = SC.KillCam ? SC.KillCam.createHitHistory() : [];
+      this.killCam = null;
+
       // Title backdrop mini-scene
       this.titleScene = null;
       this.titleTime = 0;
@@ -985,6 +989,11 @@
         screenPause: document.getElementById('screen-pause'),
         screenDebrief: document.getElementById('screen-debrief'),
         screenTransition: document.getElementById('screen-transition'),
+        screenKillCam: document.getElementById('screen-killcam'),
+        killCamKillerLine: document.getElementById('killcam-killer-line'),
+        killCamMetaLine: document.getElementById('killcam-meta-line'),
+        killCamProgressFill: document.getElementById('killcam-progress-fill'),
+        btnKillCamSkip: document.getElementById('btn-killcam-skip'),
 
         titleCareerLine: document.getElementById('title-career-line'),
 
@@ -1083,6 +1092,9 @@
       this.dom.screenPause.classList.toggle('hidden', next !== 'paused' || this.activeModal !== null);
       this.dom.screenDebrief.classList.toggle('hidden', next !== 'gameover' || this.activeModal !== null);
       this.dom.hud.classList.toggle('hidden', next !== 'playing');
+      if (this.dom.screenKillCam) {
+        this.dom.screenKillCam.classList.toggle('hidden', next !== 'killcam');
+      }
 
       if (this.dom.btnPauseRestart) {
         this.dom.btnPauseRestart.classList.toggle('hidden', this.mode === 'sweep');
@@ -1343,6 +1355,16 @@
         }
       });
 
+      // Kill Cam skip button
+      if (this.dom.btnKillCamSkip) {
+        this.dom.btnKillCamSkip.addEventListener('click', () => {
+          if (this.state === 'killcam') {
+            SC.Audio.playUiClick(false);
+            this._finishKillCam();
+          }
+        });
+      }
+
       // Keyboard Controls on window
       window.addEventListener('keydown', (e) => this._onKeyDown(e));
       window.addEventListener('keyup', (e) => this._onKeyUp(e));
@@ -1383,6 +1405,16 @@
           this.startSweep();
           return;
         }
+      }
+
+      // Skip Kill Cam anytime with Space, Enter, or Escape
+      if (this.state === 'killcam') {
+        if (code === 'Space' || code === 'Enter' || code === 'Escape') {
+          e.preventDefault();
+          SC.Audio.playUiClick(false);
+          this._finishKillCam();
+        }
+        return;
       }
 
       // Skip stairwell transition after 0.6s
@@ -2079,6 +2111,9 @@
       this.corpses = [];
       this.noiseRings = [];
       this._stealthToastCd = 0;
+      this.incomingHitHistory = SC.KillCam ? SC.KillCam.createHitHistory() : [];
+      this.killCam = null;
+      this.camera.zoom = 1.0;
       this.transition = null;
       this.dom.screenTransition.classList.remove('visible');
 
@@ -2150,6 +2185,9 @@
       this.corpses = [];
       this.noiseRings = [];
       this._stealthToastCd = 0;
+      this.incomingHitHistory = SC.KillCam ? SC.KillCam.createHitHistory() : [];
+      this.killCam = null;
+      this.camera.zoom = 1.0;
       const modStr = this.level.modifier ? ` · ${this.level.modifier}` : '';
       this._showToast(`FLOOR ${pad2(floorNum)} · ${this.level.layoutName}${modStr}`, 'normal');
     }
@@ -3246,6 +3284,11 @@
         const dx = Math.cos(ang);
         const dy = Math.sin(ang);
         const trace = SC.Ballistics.tracePenetratingRay(mx, my, ang, 460, dmgPerPellet, enemyPen, ballisticSegments);
+        const pathSegments = [];
+        const penetratedMaterials = [];
+        let lastPenMaterial = null;
+        let lastPenX = null;
+        let lastPenY = null;
 
         for (let sIdx = 0; sIdx < trace.segments.length; sIdx++) {
           const seg = trace.segments[sIdx];
@@ -3256,24 +3299,66 @@
 
           this.tracers.push({ x1: seg.x1, y1: seg.y1, x2: endX, y2: endY, life: 0.065, isEnemy: true });
 
+          pathSegments.push({
+            x1: seg.x1,
+            y1: seg.y1,
+            x2: endX,
+            y2: endY,
+            penetrated: sIdx > 0,
+            material: sIdx > 0 ? lastPenMaterial : null,
+            entryX: sIdx > 0 ? lastPenX : null,
+            entryY: sIdx > 0 ? lastPenY : null,
+          });
+
           if (tPlayer != null) {
+            const isFatal = p.hp - seg.damage <= 0;
             p.hp = Math.max(0, p.hp - seg.damage);
             this.camera.shakeTrauma = Math.min(1, this.camera.shakeTrauma + 0.35);
             SC.Audio.playPlayerHurt();
             this._spawnParticles(p.x, p.y, ang, 6, '#8b2929', 95, 0.24);
-            if (p.hp <= 0) {
-              if (this.mode === 'speedrun') {
+
+            let recordedHit = null;
+            if (SC.KillCam) {
+              SC.KillCam.recordIncomingHit(this.incomingHitHistory, {
+                shooterId: e.id,
+                shooterArchetype: e.archetype,
+                shooterHeavy: !!e.heavy,
+                shooterWeapon: e.weapon,
+                shooterX: e.x,
+                shooterY: e.y,
+                impactX: endX,
+                impactY: endY,
+                damage: seg.damage,
+                isFatal,
+                penetratedMaterials,
+                segments: pathSegments,
+                timestamp: this.elapsedTime,
+              });
+              recordedHit = this.incomingHitHistory[this.incomingHitHistory.length - 1];
+            }
+
+            if (isFatal) {
+              if (SC.KillCam && recordedHit) {
+                this._startKillCam(recordedHit);
+              } else if (this.mode === 'speedrun') {
                 this._showToast('OPERATOR DOWN — RESTARTING KILLHOUSE', 'danger');
                 this.startSpeedrun(this.speedrunDivision);
-                return;
               } else {
                 this._finishSweepRun('kia');
-                return;
               }
+              return;
             }
             break;
           } else if (seg.impact) {
             const imp = seg.impact;
+            if (imp.penetrated) {
+              lastPenMaterial = imp.material || 'drywall';
+              lastPenX = imp.x;
+              lastPenY = imp.y;
+              if (!penetratedMaterials.includes(lastPenMaterial)) {
+                penetratedMaterials.push(lastPenMaterial);
+              }
+            }
             SC.Textures.stampBulletMark(this.decals, imp.x, imp.y, ang);
             this._spawnParticles(imp.x, imp.y, ang + Math.PI, 3, '#9ba3ab', 80, 0.18);
             if (seg.exitImpact) {
@@ -3395,6 +3480,480 @@
       this.tracers = [];
       this.particles = [];
       this.flashes = [];
+      this.incomingHitHistory = SC.KillCam ? SC.KillCam.createHitHistory() : [];
+      this.killCam = null;
+    }
+
+    /* ======================================================================
+       WAR THUNDER-STYLE KILL CAM (FULL-FLOOR ILLUMINATED BALLISTIC REPLAY)
+       ====================================================================== */
+    _startKillCam(fatalRecord) {
+      if (!SC.KillCam || !fatalRecord || !this.level) return;
+      SC.Audio.updateLowHealthHeartbeat(0, 0, 100, false);
+      SC.Audio.playKillCamStart();
+
+      this.killCam = SC.KillCam.buildKillCamState(fatalRecord, this.incomingHitHistory, {
+        mode: this.mode,
+        floorNumber: this.mode === 'sweep' ? this.level.floorNumber : 0,
+        levelWidth: this.level.width,
+        levelHeight: this.level.height,
+        viewW: this.viewW,
+        viewH: this.viewH,
+      });
+
+      const archLabel = SC.KillCam.formatArchetypeLabel(fatalRecord.shooterArchetype, fatalRecord.shooterHeavy);
+      const wepLabel = SC.KillCam.formatWeaponLabel(fatalRecord.shooterWeapon);
+      const distPx = Math.round(fatalRecord.totalLength || Math.hypot(fatalRecord.impactX - fatalRecord.shooterX, fatalRecord.impactY - fatalRecord.shooterY));
+      const floorStr = this.mode === 'sweep' ? `FLOOR ${pad2(this.level.floorNumber)}` : 'KILLHOUSE';
+      const metaParts = [floorStr, `${distPx} PX`, `-${fatalRecord.damage} HP`];
+      if (fatalRecord.penetratedMaterials && fatalRecord.penetratedMaterials.length) {
+        const matStr = fatalRecord.penetratedMaterials.map((m) => String(m).toUpperCase()).join(' + ');
+        metaParts.push(`PENETRATED ${matStr}`);
+      }
+      if (this.killCam.recentHits.length > 0) {
+        metaParts.push(`+${this.killCam.recentHits.length} PRIOR HIT${this.killCam.recentHits.length > 1 ? 'S' : ''}`);
+      }
+
+      if (this.dom.killCamKillerLine) {
+        this.dom.killCamKillerLine.textContent = `KILLED BY ${archLabel} (${wepLabel})`;
+      }
+      if (this.dom.killCamMetaLine) {
+        this.dom.killCamMetaLine.textContent = metaParts.join(' · ');
+      }
+      if (this.dom.killCamProgressFill) {
+        this.dom.killCamProgressFill.style.width = '0%';
+      }
+
+      this._setState('killcam');
+      // Snap initial camera onto killer immediately for frame 0
+      const f0 = SC.KillCam.evaluateKillCamFrame(this.killCam, 0);
+      if (f0) {
+        this.camera.x = f0.cameraX;
+        this.camera.y = f0.cameraY;
+        this.camera.zoom = f0.cameraZoom;
+        this.camera.shakeX = 0;
+        this.camera.shakeY = 0;
+      }
+    }
+
+    _updateKillCam(dt) {
+      const kc = this.killCam;
+      if (!kc) {
+        this._finishKillCam();
+        return;
+      }
+      kc.elapsed += dt;
+      const frame = SC.KillCam.evaluateKillCamFrame(kc, kc.elapsed);
+      if (!frame) {
+        this._finishKillCam();
+        return;
+      }
+
+      this.camera.x = frame.cameraX;
+      this.camera.y = frame.cameraY;
+      this.camera.zoom = frame.cameraZoom;
+      this.camera.shakeX = 0;
+      this.camera.shakeY = 0;
+
+      if (frame.phase === 'IMPACT' && !kc.impactSoundPlayed) {
+        kc.impactSoundPlayed = true;
+        SC.Audio.playKillCamImpact();
+      }
+
+      if (this.dom.killCamProgressFill) {
+        this.dom.killCamProgressFill.style.width = `${Math.round(frame.progress * 100)}%`;
+      }
+
+      if (frame.done) {
+        this._finishKillCam();
+      }
+    }
+
+    _finishKillCam() {
+      const kc = this.killCam;
+      if (!kc) return;
+      const mode = kc.mode;
+      this.killCam = null;
+      this.camera.zoom = 1.0;
+      this.camera.shakeX = 0;
+      this.camera.shakeY = 0;
+      if (this.dom.screenKillCam) {
+        this.dom.screenKillCam.classList.add('hidden');
+      }
+      if (mode === 'speedrun') {
+        this._showToast('OPERATOR DOWN — RESTARTING KILLHOUSE', 'danger');
+        this.startSpeedrun(this.speedrunDivision);
+      } else {
+        this._finishSweepRun('kia');
+      }
+    }
+
+    _drawKillCamChevron(ctx, x1, y1, x2, y2, color, size, alpha) {
+      const dist = Math.hypot(x2 - x1, y2 - y1);
+      if (dist < 28) return;
+      const ang = Math.atan2(y2 - y1, x2 - x1);
+      const step = 68;
+      const count = Math.max(1, Math.floor(dist / step));
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 1.75;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let i = 1; i <= count; i++) {
+        const frac = i / (count + 1);
+        const mx = x1 + (x2 - x1) * frac;
+        const my = y1 + (y2 - y1) * frac;
+        ctx.save();
+        ctx.translate(mx, my);
+        ctx.rotate(ang);
+        ctx.beginPath();
+        ctx.moveTo(-size, -size * 0.7);
+        ctx.lineTo(size * 0.4, 0);
+        ctx.lineTo(-size, size * 0.7);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    _drawKillCamTag(ctx, x, y, text, borderColor, textColor) {
+      ctx.save();
+      ctx.font = '700 9.5px ui-monospace, Consolas, monospace';
+      const tw = ctx.measureText(text).width + 12;
+      const bx = x - tw * 0.5;
+      const by = y - 14;
+      ctx.fillStyle = 'rgba(8, 10, 13, 0.90)';
+      ctx.fillRect(bx, by, tw, 15);
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 0.5, by + 0.5, tw - 1, 14);
+      ctx.fillStyle = textColor;
+      ctx.textAlign = 'center';
+      ctx.fillText(text, x, by + 10.5);
+      ctx.restore();
+    }
+
+    _renderKillCam() {
+      const ctx = this.ctx;
+      const kc = this.killCam;
+      const p = this.player;
+      const ws = this.weaponStats;
+      if (!kc || !this.level || !p) return;
+
+      const frame = SC.KillCam.evaluateKillCamFrame(kc, kc.elapsed);
+      if (!frame) return;
+
+      // 1. Clear full viewport to cold tactical slate-black
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = '#07090c';
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+      // 2. Render ENTIRE FLOOR FULLY ILLUMINATED (zero darkness mask so every room & enemy is revealed)
+      ctx.save();
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.camera.applyTransform(ctx);
+
+      for (const sec of this.level.sectors) {
+        ctx.fillStyle = SC.Textures.getFloorPattern(sec.archetype);
+        ctx.fillRect(sec.x, sec.y, sec.w, sec.h);
+        // Subtle bright overhead tactical wash strictly inside each room/corridor
+        ctx.fillStyle = 'rgba(222, 232, 242, 0.085)';
+        ctx.fillRect(sec.x, sec.y, sec.w, sec.h);
+      }
+
+      SC.Textures.drawDecals(ctx, this.decals);
+      for (const corpse of this.corpses) {
+        drawCorpse(ctx, corpse);
+      }
+
+      drawWallAO(ctx, this.level.walls);
+      drawProps(ctx, this.level, this.elapsedTime);
+      drawDoors(ctx, this.level.doors);
+
+      // Draw ALL civilians on the floor
+      for (const c of this.level.civilians) {
+        if (!c.alive) continue;
+        drawCivilian(ctx, c, this.elapsedTime);
+      }
+
+      // Draw ALL enemies on the floor (killer & assisters clearly revealed alongside every surviving hostile)
+      const fatalId = kc.fatalShot.shooterId;
+      const assisterSet = new Set(kc.assisterIds || []);
+      let killerEnt = null;
+      const assisterEnts = [];
+
+      for (const e of this.level.enemies) {
+        if (e.id === fatalId) killerEnt = e;
+        if (assisterSet.has(e.id)) assisterEnts.push(e);
+        if (!e.alive && e.id !== fatalId) continue;
+        drawTacticalOperator(ctx, {
+          x: e.x,
+          y: e.y,
+          angle: e.angle,
+          stridePhase: 0,
+          weaponId: e.weapon,
+          isPlayer: false,
+          torsoColor: e.heavy ? '#1d2126' : e.armor > 0 ? '#2e3339' : '#232629',
+          helmetColor: e.heavy ? '#16191d' : '#282c31',
+          accentColor: e.accent,
+          heavy: e.heavy,
+          hitFlash: 0,
+          stunSway: 0,
+          telegraph: 0,
+          awareness: 0,
+          archetype: e.archetype,
+          holdingHostage: !!e.holdingHostage,
+        });
+      }
+
+      // Draw downed player operator
+      drawTacticalOperator(ctx, {
+        x: p.x,
+        y: p.y,
+        angle: p.angle,
+        stridePhase: 0,
+        recoilOffset: 0,
+        weaponId: ws ? ws.weaponId : 'mp9s',
+        loadout: ws ? ws.loadout : null,
+        isPlayer: true,
+        torsoColor: '#434f3f',
+        helmetColor: '#282e35',
+        accentColor: '#313a2e',
+      });
+
+      // Draw full 2.5D architectural walls cleanly over floor props
+      drawWalls25D(ctx, this.level.walls);
+
+      // 3. BALLISTIC OVERLAY — RECENT AMBER HITS (non-fatal incoming shots that weakened you)
+      if (kc.recentHits && kc.recentHits.length && frame.recentHitsAlpha > 0.01) {
+        for (const hit of kc.recentHits) {
+          ctx.save();
+          ctx.globalAlpha = frame.recentHitsAlpha;
+          ctx.strokeStyle = '#d99838';
+          ctx.lineWidth = 1.9;
+          ctx.setLineDash([7, 5]);
+          ctx.beginPath();
+          for (const seg of hit.segments) {
+            ctx.moveTo(seg.x1, seg.y1);
+            ctx.lineTo(seg.x2, seg.y2);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Subtle muzzle dot & directional chevron on recent hits
+          if (hit.segments.length > 0) {
+            const first = hit.segments[0];
+            const last = hit.segments[hit.segments.length - 1];
+            ctx.fillStyle = '#f59e0b';
+            ctx.beginPath();
+            ctx.arc(first.x1, first.y1, 2.8, 0, TWO_PI);
+            ctx.fill();
+            this._drawKillCamChevron(ctx, first.x1, first.y1, last.x2, last.y2, '#f59e0b', 4.5, frame.recentHitsAlpha * 0.9);
+          }
+
+          // Mark wall/door penetrations on amber hits too
+          for (let si = 1; si < hit.segments.length; si++) {
+            const s = hit.segments[si];
+            if (!s.penetrated) continue;
+            const px = s.entryX != null ? s.entryX : s.x1;
+            const py = s.entryY != null ? s.entryY : s.y1;
+            ctx.save();
+            ctx.translate(px, py);
+            ctx.rotate(Math.PI * 0.25);
+            ctx.fillStyle = '#f5c451';
+            ctx.fillRect(-3, -3, 6, 6);
+            ctx.restore();
+          }
+          ctx.restore();
+        }
+      }
+
+      // 4. BALLISTIC OVERLAY — FATAL KILLING SHOT (Bright Crimson Red Animated Trajectory)
+      const fs = kc.fatalShot;
+      // 4a. Faint full-path guide line so firing lane is immediately legible during Lock-On & Flight
+      ctx.save();
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.24)';
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      for (const seg of fs.segments) {
+        ctx.moveTo(seg.x1, seg.y1);
+        ctx.lineTo(seg.x2, seg.y2);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // 4b. Animated solid glowing crimson line from killer's muzzle to current projectile tip
+      if (frame.partialSegments.length > 0) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        // Outer red tactical glow
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.36)';
+        ctx.lineWidth = 6.5;
+        ctx.beginPath();
+        for (const seg of frame.partialSegments) {
+          ctx.moveTo(seg.x1, seg.y1);
+          ctx.lineTo(seg.x2, seg.y2);
+        }
+        ctx.stroke();
+
+        // Crisp crimson core line
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        for (const seg of frame.partialSegments) {
+          ctx.moveTo(seg.x1, seg.y1);
+          ctx.lineTo(seg.x2, seg.y2);
+        }
+        ctx.stroke();
+
+        // Hot inner filament
+        ctx.strokeStyle = '#fecaca';
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        for (const seg of frame.partialSegments) {
+          ctx.moveTo(seg.x1, seg.y1);
+          ctx.lineTo(seg.x2, seg.y2);
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        for (const seg of frame.partialSegments) {
+          this._drawKillCamChevron(ctx, seg.x1, seg.y1, seg.x2, seg.y2, '#fca5a5', 5.5, 0.92);
+        }
+      }
+
+      // 4c. Gold diamond penetration markers where fatal round punched through drywall/wood
+      for (const node of frame.penetrationNodes) {
+        ctx.save();
+        ctx.translate(node.x, node.y);
+        ctx.rotate(Math.PI * 0.25);
+        ctx.fillStyle = '#f5c451';
+        ctx.strokeStyle = '#080a0d';
+        ctx.lineWidth = 1.2;
+        ctx.fillRect(-4.5, -4.5, 9, 9);
+        ctx.strokeRect(-4.5, -4.5, 9, 9);
+        ctx.restore();
+        this._drawKillCamTag(
+          ctx,
+          node.x,
+          node.y - 12,
+          String(node.material || 'WALL').toUpperCase(),
+          '#f5c451',
+          '#fde68a'
+        );
+      }
+
+      // 4d. Bright projectile dart head during animated flight
+      if (frame.phase === 'FLIGHT' && frame.partialSegments.length > 0) {
+        const lastP = frame.partialSegments[frame.partialSegments.length - 1];
+        const bAng = Math.atan2(lastP.y2 - lastP.y1, lastP.x2 - lastP.x1);
+        ctx.save();
+        ctx.translate(frame.tipX, frame.tipY);
+        ctx.rotate(bAng);
+        const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, 14);
+        glow.addColorStop(0, 'rgba(255, 245, 235, 0.95)');
+        glow.addColorStop(0.4, 'rgba(239, 68, 68, 0.65)');
+        glow.addColorStop(1, 'rgba(239, 68, 68, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(0, 0, 14, 0, TWO_PI);
+        ctx.fill();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(7, 0);
+        ctx.lineTo(-5, -2.4);
+        ctx.lineTo(-3, 0);
+        ctx.lineTo(-5, 2.4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 5. ASSISTER HIGHLIGHTS (Enemies who hit you earlier in amber)
+      for (const ae of assisterEnts) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(217, 152, 56, 0.85)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(ae.x, ae.y, 19, 0, TWO_PI);
+        ctx.stroke();
+        ctx.restore();
+        this._drawKillCamTag(ctx, ae.x, ae.y - 24, 'HIT YOU', '#d99838', '#fcd34d');
+      }
+
+      // 6. KILLER HIGHLIGHT RING & CALLOUT
+      const kx = killerEnt ? killerEnt.x : fs.shooterX;
+      const ky = killerEnt ? killerEnt.y : fs.shooterY;
+      const pulse = 0.5 + 0.5 * Math.sin(kc.elapsed * 8.5);
+      ctx.save();
+      ctx.strokeStyle = `rgba(239, 68, 68, ${0.45 + 0.35 * pulse})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(kx, ky, 22 + pulse * 4, 0, TWO_PI);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(kx, ky, 17, 0, TWO_PI);
+      ctx.stroke();
+      ctx.restore();
+
+      const killerTag = `KILLER · ${SC.KillCam.formatArchetypeLabel(fs.shooterArchetype, fs.shooterHeavy)}`;
+      this._drawKillCamTag(ctx, kx, ky - 26, killerTag, '#ef4444', '#fca5a5');
+
+      // 7. DOWNED OPERATOR IMPACT PULSE & KIA MARKER
+      if (frame.phase === 'IMPACT') {
+        const ringR = 14 + (1 - frame.impactPulse) * 34;
+        if (frame.impactPulse > 0.02) {
+          ctx.save();
+          ctx.strokeStyle = `rgba(239, 68, 68, ${frame.impactPulse * 0.9})`;
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(fs.impactX, fs.impactY, ringR, 0, TWO_PI);
+          ctx.stroke();
+          ctx.restore();
+        }
+        // Crisp crimson impact cross on player
+        ctx.save();
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(fs.impactX - 6, fs.impactY - 6);
+        ctx.lineTo(fs.impactX + 6, fs.impactY + 6);
+        ctx.moveTo(fs.impactX + 6, fs.impactY - 6);
+        ctx.lineTo(fs.impactX - 6, fs.impactY + 6);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.strokeStyle = 'rgba(229, 231, 235, 0.72)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 17, 0, TWO_PI);
+      ctx.stroke();
+      ctx.restore();
+      this._drawKillCamTag(ctx, p.x, p.y + 34, 'YOU · KIA', '#9ba4ae', '#f0f2f5');
+
+      ctx.restore();
+
+      // 8. Subtle screen-space cold tactical vignette
+      ctx.save();
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      const cx = this.viewW * 0.5;
+      const cy = this.viewH * 0.5;
+      const outer = Math.hypot(cx, cy);
+      const vg = ctx.createRadialGradient(cx, cy, outer * 0.5, cx, cy, outer);
+      vg.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      vg.addColorStop(1, 'rgba(4, 6, 9, 0.42)');
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+      ctx.restore();
     }
 
     _finishStairwellTransition() {
@@ -4568,6 +5127,9 @@
       } else if (this.state === 'playing') {
         this._updatePlaying(dt);
         this._renderGameplay(dt);
+      } else if (this.state === 'killcam') {
+        this._updateKillCam(dt);
+        this._renderKillCam();
       } else if (this.state === 'transition') {
         this._updateStairwellTransition(dt);
         this._renderGameplay(dt);

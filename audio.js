@@ -571,6 +571,54 @@
       osc.stop(now + 0.19);
     }
 
+    playKillCamStart() {
+      if (!this._ready()) return;
+      const now = this.ctx.currentTime;
+      // Deep muted cinematic sub-drop signaling Kill Cam cut
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(92, now);
+      osc.frequency.exponentialRampToValueAtTime(34, now + 0.42);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.34, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.48);
+    }
+
+    playKillCamImpact() {
+      if (!this._ready()) return;
+      const now = this.ctx.currentTime;
+      // Sharp ballistic crack + hollow thud as fatal tracer reaches operator
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.exponentialRampToValueAtTime(48, now + 0.18);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.28, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.22);
+
+      const noise = this._noiseNode(0.11);
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1450, now);
+      bp.Q.value = 1.2;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.14, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      noise.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.master);
+      noise.start(now);
+      noise.stop(now + 0.1);
+    }
+
     playUiClick(heavy) {
       if (!this._ready()) return;
       const now = this.ctx.currentTime;

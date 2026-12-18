@@ -413,6 +413,41 @@
     </div>
   </section>
 
+  <!-- War Thunder-Style Tactical Kill Cam Letterbox Strip -->
+  <section id="screen-killcam" class="killcam-overlay hidden" aria-label="Kill Cam Replay">
+    <div class="killcam-bar killcam-bar-top">
+      <div class="killcam-title-group tabular">
+        <span class="killcam-tag">KILL CAM</span>
+        <span class="killcam-sep" aria-hidden="true">·</span>
+        <span id="killcam-killer-line" class="killcam-killer-line">KILLED BY HOSTILE (MP9)</span>
+      </div>
+      <div id="killcam-meta-line" class="killcam-meta-line tabular">FLOOR 01 · 120 PX · -18 HP</div>
+    </div>
+
+    <div class="killcam-bar killcam-bar-bottom">
+      <div class="killcam-progress-track">
+        <div id="killcam-progress-fill" class="killcam-progress-fill" style="width: 0%"></div>
+      </div>
+      <div class="killcam-bottom-inner">
+        <div class="killcam-legend">
+          <span class="killcam-legend-item">
+            <span class="kc-swatch kc-swatch-fatal" aria-hidden="true"></span>
+            FATAL SHOT
+          </span>
+          <span class="killcam-legend-item">
+            <span class="kc-swatch kc-swatch-recent" aria-hidden="true"></span>
+            RECENT HITS
+          </span>
+          <span class="killcam-legend-item">
+            <span class="kc-swatch kc-swatch-pen" aria-hidden="true"></span>
+            PENETRATION
+          </span>
+        </div>
+        <button id="btn-killcam-skip" class="btn btn-compact killcam-skip-btn" type="button">SKIP [SPACE]</button>
+      </div>
+    </div>
+  </section>
+
   <!-- Ordered classic scripts attached onto window.SectorClear (Zero-bundler / file:// / GitHub Pages safe) -->
   <script src="./textures.js"></script>
   <script src="./audio.js"></script>

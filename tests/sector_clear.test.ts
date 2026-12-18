@@ -781,3 +781,114 @@ test('Enemy flashlight cone stays invisible behind closed doors and appears once
     'Player visibility polygon extends through the open doorway'
   );
 });
+
+test('Kill Cam hit history prunes stale hits, tracks assisters, and samples multi-segment penetration paths accurately', () => {
+  const hist = SC.KillCam.createHitHistory();
+  // Stale hit 25s earlier should be pruned when fatal hit occurs at t=30s
+  SC.KillCam.recordIncomingHit(hist, {
+    shooterId: 'e_old',
+    shooterArchetype: 'guard',
+    shooterWeapon: 'mp9s',
+    shooterX: 100,
+    shooterY: 100,
+    impactX: 200,
+    impactY: 100,
+    damage: 13,
+    isFatal: false,
+    timestamp: 5,
+  });
+  // Recent assister hit 3s before death
+  SC.KillCam.recordIncomingHit(hist, {
+    shooterId: 'e_assist',
+    shooterArchetype: 'sweeper',
+    shooterWeapon: 'mp9s',
+    shooterX: 180,
+    shooterY: 260,
+    impactX: 300,
+    impactY: 200,
+    damage: 13,
+    isFatal: false,
+    timestamp: 27,
+  });
+  // Fatal wall-banging shot through drywall at t=30s
+  SC.KillCam.recordIncomingHit(hist, {
+    shooterId: 'e_killer',
+    shooterArchetype: 'flanker',
+    shooterWeapon: 'm4a1',
+    shooterX: 100,
+    shooterY: 200,
+    impactX: 300,
+    impactY: 200,
+    damage: 18,
+    isFatal: true,
+    penetratedMaterials: ['drywall'],
+    segments: [
+      { x1: 100, y1: 200, x2: 200, y2: 200, penetrated: false },
+      { x1: 200, y1: 200, x2: 300, y2: 200, penetrated: true, material: 'drywall', entryX: 200, entryY: 200 },
+    ],
+    timestamp: 30,
+  });
+
+  const fatal = hist[hist.length - 1];
+  const kc = SC.KillCam.buildKillCamState(fatal, hist, {
+    mode: 'sweep',
+    floorNumber: 4,
+    levelWidth: 1200,
+    levelHeight: 900,
+    viewW: 1440,
+    viewH: 900,
+  });
+
+  assert.equal(kc.recentHits.length, 1, 'Stale hit >15s old is pruned while recent hit is kept');
+  assert.equal(kc.recentHits[0].shooterId, 'e_assist', 'Recent hit references the assisting shooter');
+  assert.deepEqual(kc.assisterIds, ['e_assist'], 'Assister IDs exclude killer and include recent wounders');
+
+  const midSample = SC.KillCam.samplePolylineAtProgress(fatal.segments, 0.75);
+  assert.ok(Math.abs(midSample.tipX - 250) < 0.5, '75% progress along 200px total path lands at x=250');
+  assert.equal(midSample.penetrationNodes.length, 1, 'Penetration node at x=200 is emitted once projectile crosses wall');
+  assert.equal(midSample.penetrationNodes[0].material, 'drywall', 'Penetration node preserves drywall material');
+});
+
+test('Kill Cam 3-phase evaluator pans from killer to player along fatal shot and completes cleanly at 4.0s', () => {
+  const hist = SC.KillCam.createHitHistory();
+  SC.KillCam.recordIncomingHit(hist, {
+    shooterId: 'e_k',
+    shooterArchetype: 'flanker',
+    shooterWeapon: 'm4a1',
+    shooterX: 120,
+    shooterY: 160,
+    impactX: 520,
+    impactY: 160,
+    damage: 18,
+    isFatal: true,
+    timestamp: 12,
+  });
+  const kc = SC.KillCam.buildKillCamState(hist[0], hist, {
+    mode: 'sweep',
+    floorNumber: 3,
+    levelWidth: 1200,
+    levelHeight: 900,
+    viewW: 1440,
+    viewH: 900,
+  });
+
+  const fLock = SC.KillCam.evaluateKillCamFrame(kc, 0.2);
+  assert.equal(fLock.phase, 'LOCK_ON', 'Starts in LOCK_ON phase');
+  assert.equal(fLock.cameraX, 120, 'LOCK_ON centers camera on killer');
+  assert.equal(fLock.projectileProgress, 0, 'Projectile has not launched yet during LOCK_ON');
+
+  const fFlight = SC.KillCam.evaluateKillCamFrame(kc, 1.45);
+  assert.equal(fFlight.phase, 'FLIGHT', 'Transitions to FLIGHT phase mid-replay');
+  assert.ok(fFlight.cameraX > 200 && fFlight.cameraX < 440, 'Camera tracks projectile midpoint between killer and victim');
+  assert.ok(fFlight.projectileProgress > 0.2 && fFlight.projectileProgress < 0.8, 'Projectile smoothly animates along line');
+
+  const fImpact = SC.KillCam.evaluateKillCamFrame(kc, 2.9);
+  assert.equal(fImpact.phase, 'IMPACT', 'Reaches IMPACT phase after bullet lands');
+  assert.equal(fImpact.projectileProgress, 1, 'Full fatal trajectory line is drawn on IMPACT');
+  assert.ok(fImpact.cameraZoom < fLock.cameraZoom, 'Camera zooms out during IMPACT to reveal broader floor context');
+  assert.equal(fImpact.done, false, 'Not done before 4.0s');
+
+  const fDone = SC.KillCam.evaluateKillCamFrame(kc, 4.05);
+  assert.equal(fDone.done, true, 'Kill Cam finishes cleanly at duration');
+});
+
