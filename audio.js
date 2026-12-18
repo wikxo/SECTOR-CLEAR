@@ -457,44 +457,6 @@
       osc.stop(now + 0.03);
     }
 
-    playGlassShatter() {
-      if (!this._ready()) return;
-      const now = this.ctx.currentTime;
-
-      // Crisp high-frequency glass crash transient
-      const noise = this._noiseNode(0.24);
-      const hp = this.ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.setValueAtTime(2800, now);
-      const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(0.001, now);
-      ng.gain.linearRampToValueAtTime(0.32, now + 0.005);
-      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-      noise.connect(hp);
-      hp.connect(ng);
-      ng.connect(this.master);
-      noise.start(now);
-      noise.stop(now + 0.24);
-
-      // Cascading crystalline glass shards hitting floor
-      for (let i = 0; i < 7; i++) {
-        const t = now + 0.015 + i * 0.028 + Math.random() * 0.02;
-        const osc = this.ctx.createOscillator();
-        osc.type = 'sine';
-        const hz = 2900 + Math.random() * 3400;
-        osc.frequency.setValueAtTime(hz, t);
-        osc.frequency.exponentialRampToValueAtTime(hz * 0.78, t + 0.045);
-        const g = this.ctx.createGain();
-        g.gain.setValueAtTime(0.0001, t);
-        g.gain.linearRampToValueAtTime(0.045 * (1 - i * 0.1), t + 0.003);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
-        osc.connect(g);
-        g.connect(this.master);
-        osc.start(t);
-        osc.stop(t + 0.06);
-      }
-    }
-
     playWallPenetrate(material) {
       if (!this._ready()) return;
       const now = this.ctx.currentTime;

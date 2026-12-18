@@ -171,6 +171,59 @@
   }
 
   /**
+   * Builds an exact 360-degree line-of-sight visibility polygon from (ox, oy)
+   * targeting every wall/door segment endpoint so closed doors and walls
+   * seal visibility completely with razor-sharp doorway edges.
+   */
+  function computeVisibilityPolygon(ox, oy, maxRange, segments) {
+    const angles = [];
+    const baseSteps = 24;
+    for (let i = 0; i < baseSteps; i++) {
+      angles.push(-Math.PI + (i / baseSteps) * TWO_PI);
+    }
+
+    const eps = 0.00035;
+    const maxRangeSq = (maxRange + 100) * (maxRange + 100);
+    for (let i = 0; i < segments.length; i++) {
+      const s = segments[i];
+      const d1x = s.x1 - ox;
+      const d1y = s.y1 - oy;
+      const d2x = s.x2 - ox;
+      const d2y = s.y2 - oy;
+      if (
+        d1x * d1x + d1y * d1y > maxRangeSq &&
+        d2x * d2x + d2y * d2y > maxRangeSq &&
+        Math.abs((d1x + d2x) * 0.5) > maxRange + 100 &&
+        Math.abs((d1y + d2y) * 0.5) > maxRange + 100
+      ) {
+        continue;
+      }
+      const a1 = Math.atan2(d1y, d1x);
+      angles.push(normalizeAngle(a1 - eps), a1, normalizeAngle(a1 + eps));
+      const a2 = Math.atan2(d2y, d2x);
+      angles.push(normalizeAngle(a2 - eps), a2, normalizeAngle(a2 + eps));
+    }
+
+    angles.sort(function (a, b) {
+      return a - b;
+    });
+
+    const unique = [];
+    for (let i = 0; i < angles.length; i++) {
+      if (i === 0 || angles[i] - angles[i - 1] > 0.00008) {
+        unique.push(angles[i]);
+      }
+    }
+
+    const poly = [];
+    for (let i = 0; i < unique.length; i++) {
+      const hit = castRay(ox, oy, unique[i], maxRange, segments);
+      poly.push({ x: hit.x, y: hit.y });
+    }
+    return poly;
+  }
+
+  /**
    * CRITICAL HARDCORE INVARIANT:
    * Checks ONLY the player's ACTUAL body center (bodyX, bodyY) — NEVER leaned torso or muzzle.
    * Requires strictly >= insetPx (default 10px) inside a closed room sector's interior rect.
@@ -446,6 +499,156 @@
       }
     }
     return newlySpotted;
+  }
+
+  /* ========================================================================
+     ENEMY FLASH-EXIT AFTERGLOW PERSISTENCE
+     Brief dim persistence (strictly <= 0.30s) when a hostile leaves a direct
+     light source. Scales shorter with distance, significantly shorter for
+     muzzle flashes and close-body halo, immediately hidden behind walls/doors,
+     and substantially dimmer than spotted hostages (0.64 + floor glow).
+     ======================================================================== */
+  const ENEMY_LINGER_MAX_SEC = 0.3;
+  const ENEMY_LINGER_PEAK_ALPHA = 0.24;
+
+  function _pointOrOffsetsInPoly(px, py, poly) {
+    if (!poly || poly.length < 3) return false;
+    return (
+      pointInPolygon(px, py, poly) ||
+      pointInPolygon(px + 5, py, poly) ||
+      pointInPolygon(px - 5, py, poly) ||
+      pointInPolygon(px, py + 5, poly) ||
+      pointInPolygon(px, py - 5, poly)
+    );
+  }
+
+  function computeDirectLightPersistence(px, py, lightState) {
+    let bestDuration = 0;
+    let bestPeakAlpha = 0;
+    let bestSource = null;
+
+    if (!lightState) {
+      return { lit: false, duration: 0, peakAlpha: 0, source: null };
+    }
+
+    // 1. Weapon flashlight cone: up to 0.30s close-up, scaling down to 0.08s at outer edge
+    if (lightState.flashlightOn && _pointOrOffsetsInPoly(px, py, lightState.conePoly)) {
+      const mx = lightState.muzzleX != null ? lightState.muzzleX : lightState.bodyX || 0;
+      const my = lightState.muzzleY != null ? lightState.muzzleY : lightState.bodyY || 0;
+      const range = Math.max(1, lightState.coneRange || 340);
+      const dist = Math.hypot(px - mx, py - my);
+      const norm = Math.max(0, Math.min(1, dist / range));
+      const dur = Math.min(ENEMY_LINGER_MAX_SEC, Math.max(0.08, ENEMY_LINGER_MAX_SEC - norm * 0.22));
+      const peak = ENEMY_LINGER_PEAK_ALPHA * (0.58 + 0.42 * (1 - norm));
+      if (dur > bestDuration) {
+        bestDuration = dur;
+        bestPeakAlpha = peak;
+        bestSource = 'flashlight';
+      }
+    }
+
+    // 2. Muzzle flashes: significantly shorter retinal imprint (0.12s -> 0.04s)
+    if (lightState.flashes && lightState.flashes.length) {
+      for (let i = 0; i < lightState.flashes.length; i++) {
+        const f = lightState.flashes[i];
+        if (!f || f.alpha <= 0.01 || !f.poly || f.poly.length < 3) continue;
+        const rad = Math.max(1, f.radius || 120);
+        const dist = Math.hypot(px - f.x, py - f.y);
+        if (dist <= rad + 5 && _pointOrOffsetsInPoly(px, py, f.poly)) {
+          const norm = Math.max(0, Math.min(1, dist / rad));
+          const dur = Math.min(0.12, Math.max(0.04, 0.12 - norm * 0.08));
+          const peak = Math.min(ENEMY_LINGER_PEAK_ALPHA, 0.2 * (0.6 + 0.4 * (1 - norm)));
+          if (dur > bestDuration) {
+            bestDuration = dur;
+            bestPeakAlpha = peak;
+            bestSource = 'muzzleFlash';
+          }
+        }
+      }
+    }
+
+    // 3. Close-body ambient halo: significantly shorter close-quarters linger (0.11s -> 0.05s)
+    if (_pointOrOffsetsInPoly(px, py, lightState.selfHaloPoly)) {
+      const bx = lightState.bodyX != null ? lightState.bodyX : 0;
+      const by = lightState.bodyY != null ? lightState.bodyY : 0;
+      const rad = Math.max(1, lightState.selfHaloRadius || 46);
+      const dist = Math.hypot(px - bx, py - by);
+      const norm = Math.max(0, Math.min(1, dist / rad));
+      const dur = Math.min(0.11, Math.max(0.05, 0.11 - norm * 0.06));
+      const peak = Math.min(ENEMY_LINGER_PEAK_ALPHA, 0.19 * (0.62 + 0.38 * (1 - norm)));
+      if (dur > bestDuration) {
+        bestDuration = dur;
+        bestPeakAlpha = peak;
+        bestSource = 'bodyHalo';
+      }
+    }
+
+    return {
+      lit: bestSource !== null,
+      duration: Math.min(ENEMY_LINGER_MAX_SEC, bestDuration),
+      peakAlpha: Math.min(ENEMY_LINGER_PEAK_ALPHA, bestPeakAlpha),
+      source: bestSource,
+    };
+  }
+
+  function updateEnemyLightLinger(enemies, lightState, opaqueSegments, dt) {
+    if (!enemies || !enemies.length || !lightState) return;
+    const stepDt = Math.max(0, dt || 0);
+    const eyeX = lightState.eyeX != null ? lightState.eyeX : lightState.bodyX || 0;
+    const eyeY = lightState.eyeY != null ? lightState.eyeY : lightState.bodyY || 0;
+
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e || !e.alive) {
+        if (e) {
+          e.lingerTimer = 0;
+          e.lingerDuration = 0;
+          e.lingerPeakAlpha = 0;
+          e.lingerDirectLit = false;
+          e.lingerSource = null;
+        }
+        continue;
+      }
+
+      const info = computeDirectLightPersistence(e.x, e.y, lightState);
+      if (info.lit) {
+        e.lingerDirectLit = true;
+        const curTimer = e.lingerTimer || 0;
+        if (info.source === e.lingerSource || info.duration >= curTimer) {
+          e.lingerDuration = info.duration;
+          e.lingerTimer = info.duration;
+          e.lingerPeakAlpha = info.peakAlpha;
+          e.lingerSource = info.source;
+        }
+      } else {
+        e.lingerDirectLit = false;
+        if ((e.lingerTimer || 0) > 0) {
+          // Immediately hide if a wall or closed door blocks line-of-sight
+          const visible = !opaqueSegments || hasLineOfSight(eyeX, eyeY, e.x, e.y, opaqueSegments);
+          if (!visible) {
+            e.lingerTimer = 0;
+            e.lingerDuration = 0;
+            e.lingerPeakAlpha = 0;
+            e.lingerSource = null;
+          } else {
+            e.lingerTimer = Math.max(0, e.lingerTimer - stepDt);
+            if (e.lingerTimer <= 0) {
+              e.lingerDuration = 0;
+              e.lingerPeakAlpha = 0;
+              e.lingerSource = null;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function computeEnemyLingerAlpha(enemy) {
+    if (!enemy || !enemy.alive || enemy.lingerDirectLit) return 0;
+    if (!(enemy.lingerTimer > 0) || !(enemy.lingerDuration > 0)) return 0;
+    const frac = Math.max(0, Math.min(1, enemy.lingerTimer / enemy.lingerDuration));
+    const peak = Math.min(ENEMY_LINGER_PEAK_ALPHA, enemy.lingerPeakAlpha || ENEMY_LINGER_PEAK_ALPHA);
+    return peak * Math.pow(frac, 1.35);
   }
 
   /**
@@ -781,11 +984,21 @@
         }
       }
 
-      if (lightState.enemyCones && lightState.enemyCones.length) {
+      if (lightState.enemyCones && lightState.enemyCones.length && lightState.playerLosPoly && lightState.playerLosPoly.length >= 3) {
+        const losPoly = lightState.playerLosPoly;
         for (let i = 0; i < lightState.enemyCones.length; i++) {
           const ec = lightState.enemyCones[i];
           if (!ec.poly || ec.poly.length < 3) continue;
           mctx.save();
+          // Strict LOS clip: enemy flashlight is completely invisible behind closed doors and walls
+          mctx.beginPath();
+          mctx.moveTo(losPoly[0].x, losPoly[0].y);
+          for (let k = 1; k < losPoly.length; k++) {
+            mctx.lineTo(losPoly[k].x, losPoly[k].y);
+          }
+          mctx.closePath();
+          mctx.clip();
+
           mctx.beginPath();
           mctx.moveTo(ec.poly[0].x, ec.poly[0].y);
           for (let k = 1; k < ec.poly.length; k++) {
@@ -811,6 +1024,39 @@
      * Draws volumetric tungsten beam tint and drifting dust motes inside the cone polygon.
      */
     drawConeAtmosphere(ctx, lightState) {
+      // Subtle cool-amber volumetric tint for enemy Flashlight Patrol cones — strictly clipped to player LOS (invisible behind closed doors/walls)
+      if (lightState.enemyCones && lightState.enemyCones.length && lightState.playerLosPoly && lightState.playerLosPoly.length >= 3) {
+        const losPoly = lightState.playerLosPoly;
+        for (let i = 0; i < lightState.enemyCones.length; i++) {
+          const ec = lightState.enemyCones[i];
+          if (!ec || !ec.poly || ec.poly.length < 3) continue;
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(losPoly[0].x, losPoly[0].y);
+          for (let k = 1; k < losPoly.length; k++) {
+            ctx.lineTo(losPoly[k].x, losPoly[k].y);
+          }
+          ctx.closePath();
+          ctx.clip();
+
+          ctx.beginPath();
+          ctx.moveTo(ec.poly[0].x, ec.poly[0].y);
+          for (let k = 1; k < ec.poly.length; k++) {
+            ctx.lineTo(ec.poly[k].x, ec.poly[k].y);
+          }
+          ctx.closePath();
+          ctx.clip();
+
+          const eAir = ctx.createRadialGradient(ec.x, ec.y, 4, ec.x, ec.y, ec.range);
+          eAir.addColorStop(0, 'rgba(255, 224, 176, 0.24)');
+          eAir.addColorStop(0.55, 'rgba(228, 202, 162, 0.11)');
+          eAir.addColorStop(1, 'rgba(200, 180, 150, 0)');
+          ctx.fillStyle = eAir;
+          ctx.fillRect(ec.x - ec.range, ec.y - ec.range, ec.range * 2, ec.range * 2);
+          ctx.restore();
+        }
+      }
+
       if (!lightState.flashlightOn || !lightState.conePoly || lightState.conePoly.length < 3) return;
       const ox = lightState.muzzleX;
       const oy = lightState.muzzleY;
@@ -1179,35 +1425,18 @@
 
   /* ========================================================================
      PURE BALLISTICS & MATERIAL PENETRATION ENGINE (SC.Ballistics)
-     Supports glass shattering, wooden door & interior drywall wall-bangs,
+     Supports wooden door & interior drywall wall-bangs,
      damage falloff per barrier, and impenetrable concrete/steel stops.
      ======================================================================== */
   const BALLISTIC_MATERIALS = {
-    glass: { penCost: 0.25, dmgMult: 0.9, shatters: true },
-    wood: { penCost: 0.68, dmgMult: 0.72, shatters: false },
-    drywall: { penCost: 1.05, dmgMult: 0.62, shatters: false },
-    steel: { penCost: 99, dmgMult: 0, shatters: false },
-    concrete: { penCost: 99, dmgMult: 0, shatters: false },
+    wood: { penCost: 0.68, dmgMult: 0.72 },
+    drywall: { penCost: 1.05, dmgMult: 0.62 },
+    steel: { penCost: 99, dmgMult: 0 },
+    concrete: { penCost: 99, dmgMult: 0 },
   };
 
   function collectBallisticSegments(level, opaqueSegments) {
-    const segs = opaqueSegments ? opaqueSegments.slice() : collectOpaqueSegments(level);
-    if (level && level.glassPanes) {
-      for (let i = 0; i < level.glassPanes.length; i++) {
-        const g = level.glassPanes[i];
-        if (!g || !g.intact) continue;
-        segs.push({
-          x1: g.x1,
-          y1: g.y1,
-          x2: g.x2,
-          y2: g.y2,
-          kind: 'glass',
-          material: 'glass',
-          glassRef: g,
-        });
-      }
-    }
-    return segs;
+    return opaqueSegments ? opaqueSegments.slice() : collectOpaqueSegments(level);
   }
 
   function findRectExitDistance(px, py, dx, dy, rect, maxStep) {
@@ -1267,7 +1496,7 @@
       }
 
       const seg = hit.segment;
-      const mat = seg.material || (seg.kind === 'glass' ? 'glass' : seg.kind === 'door' ? 'wood' : 'concrete');
+      const mat = seg.material || (seg.kind === 'door' ? 'wood' : 'concrete');
       const spec = BALLISTIC_MATERIALS[mat] || BALLISTIC_MATERIALS.concrete;
       const canPenetrate = spec.dmgMult > 0 && remPen + 1e-6 >= spec.penCost;
 
@@ -1279,7 +1508,6 @@
         kind: seg.kind,
         penetrated: canPenetrate,
         phase: canPenetrate ? 'entry' : 'stop',
-        glassRef: seg.glassRef || null,
         doorRef: seg.doorRef || null,
         wallRef: seg.wallRef || null,
         propRef: seg.propRef || null,
@@ -1331,7 +1559,7 @@
           nextY = ey + dy * 2.0;
           advanceDist = hit.dist + 1.5 + exitT + 2.0;
         } else {
-          // Single-plane glass pane or thin wooden door leaf
+          // Thin wooden door leaf
           nextX = hit.x + dx * 2.5;
           nextY = hit.y + dy * 2.5;
           advanceDist = hit.dist + 2.5;
@@ -1355,9 +1583,7 @@
 
       remPen -= spec.penCost;
       curDmg *= spec.dmgMult;
-      if (mat !== 'glass') {
-        penCount++;
-      }
+      penCount++;
       curX = nextX;
       curY = nextY;
       traveled += advanceDist;
@@ -1366,6 +1592,255 @@
 
     return { segments };
   }
+
+  /* ========================================================================
+     PURE DEEPER-FLOOR TACTICAL ARCHETYPE ENGINE (SC.Tactics)
+     - Flashlight Patrol (Sweeper) beam cone & detection
+     - Flanker door-graph BFS rotation planner
+     - Hostage Standoff geometry & balanced precision/flank ray hit resolver
+     ======================================================================== */
+  function _rayCircleT(ox, oy, dx, dy, cx, cy, r, maxDist) {
+    const fx = ox - cx;
+    const fy = oy - cy;
+    const b = 2 * (fx * dx + fy * dy);
+    const c = fx * fx + fy * fy - r * r;
+    const disc = b * b - 4 * c;
+    if (disc < 0) return null;
+    const sq = Math.sqrt(disc);
+    const t1 = (-b - sq) * 0.5;
+    if (t1 >= 0 && t1 <= maxDist) return t1;
+    const t2 = (-b + sq) * 0.5;
+    if (t2 >= 0 && t2 <= maxDist) return t2;
+    return null;
+  }
+
+  function computeSweeperCone(sweeper, opaqueSegments) {
+    if (!sweeper || !sweeper.alive || sweeper.archetype !== 'sweeper' || sweeper.state === 'STUNNED') {
+      return null;
+    }
+    const range = sweeper.beamRange || 255;
+    const halfFov = sweeper.beamHalfFov || 0.42;
+    const origin = clampMuzzleOrigin(sweeper.x, sweeper.y, sweeper.angle, 0, 0, 16, opaqueSegments);
+    const poly = computeConePolygon(origin.muzzleX, origin.muzzleY, sweeper.angle, halfFov, range, opaqueSegments);
+    return {
+      enemyId: sweeper.id,
+      x: origin.muzzleX,
+      y: origin.muzzleY,
+      angle: sweeper.angle,
+      range,
+      halfFov,
+      poly,
+    };
+  }
+
+  function isPointInEnemyCone(px, py, enemyCone) {
+    if (!enemyCone || !enemyCone.poly || enemyCone.poly.length < 3) return false;
+    const dx = px - enemyCone.x;
+    const dy = py - enemyCone.y;
+    if (dx * dx + dy * dy > enemyCone.range * enemyCone.range) return false;
+    return pointInPolygon(px, py, enemyCone.poly);
+  }
+
+  /**
+   * Pure check: returns true iff at least part of an enemy flashlight cone is
+   * visible from the player's eye position (not sealed behind closed doors/walls).
+   */
+  function isEnemyConeVisible(eyeX, eyeY, enemyCone, opaqueSegments) {
+    if (!enemyCone || !enemyCone.poly || enemyCone.poly.length < 3) return false;
+    if (!opaqueSegments || !opaqueSegments.length) return true;
+    if (hasLineOfSight(eyeX, eyeY, enemyCone.x, enemyCone.y, opaqueSegments)) return true;
+    const poly = enemyCone.poly;
+    for (let i = 1; i < poly.length; i++) {
+      const vx = poly[i].x;
+      const vy = poly[i].y;
+      // Check slightly inset from wall hitpoint + beam midpoint so wall endpoints don't self-occlude
+      const midX = enemyCone.x + (vx - enemyCone.x) * 0.55;
+      const midY = enemyCone.y + (vy - enemyCone.y) * 0.55;
+      if (hasLineOfSight(eyeX, eyeY, midX, midY, opaqueSegments)) return true;
+      const tipX = enemyCone.x + (vx - enemyCone.x) * 0.92;
+      const tipY = enemyCone.y + (vy - enemyCone.y) * 0.92;
+      if (hasLineOfSight(eyeX, eyeY, tipX, tipY, opaqueSegments)) return true;
+    }
+    return false;
+  }
+
+  function planFlankPath(enemy, targetX, targetY, level, playerAimAngle) {
+    if (!enemy || !level || !level.sectors || !level.doors) return [];
+    const startSec =
+      findSectorAtPoint(enemy.x, enemy.y, level.sectors) ||
+      level.sectors.find((s) => s.id === enemy.sectorId);
+    const goalSec = findSectorAtPoint(targetX, targetY, level.sectors);
+    if (!startSec || !goalSec) return [];
+    if (startSec.id === goalSec.id) {
+      return [{ x: targetX, y: targetY, door: null, sectorId: goalSec.id }];
+    }
+
+    const secById = new Map();
+    for (let i = 0; i < level.sectors.length; i++) {
+      secById.set(level.sectors[i].id, level.sectors[i]);
+    }
+
+    // Build adjacency list using unlocked, breachable/normal interior doors (skipping Lobby/Stairwell)
+    const adj = new Map();
+    for (let i = 0; i < level.doors.length; i++) {
+      const d = level.doors[i];
+      if (!d || d.lockedStairwell || d.breachOnly) continue;
+      const sa = secById.get(d.sectorA);
+      const sb = secById.get(d.sectorB);
+      if (!sa || !sb) continue;
+      if (sa.archetype === 'STAIRWELL' || sb.archetype === 'STAIRWELL') continue;
+      if (sa.archetype === 'LOBBY' || sb.archetype === 'LOBBY') continue;
+      if (!adj.has(d.sectorA)) adj.set(d.sectorA, []);
+      if (!adj.has(d.sectorB)) adj.set(d.sectorB, []);
+      adj.get(d.sectorA).push({ nextId: d.sectorB, door: d });
+      adj.get(d.sectorB).push({ nextId: d.sectorA, door: d });
+    }
+
+    // Bounded BFS (max 4 hops) collecting candidate routes to goalSec so flankers can pick a side door
+    const queue = [{ secId: startSec.id, path: [], visited: new Set([startSec.id]) }];
+    const routes = [];
+    while (queue.length && routes.length < 6) {
+      const node = queue.shift();
+      if (node.path.length >= 4) continue;
+      const edges = adj.get(node.secId) || [];
+      for (let i = 0; i < edges.length; i++) {
+        const edge = edges[i];
+        if (node.visited.has(edge.nextId)) continue;
+        const nextPath = node.path.concat([{ fromId: node.secId, toId: edge.nextId, door: edge.door }]);
+        if (edge.nextId === goalSec.id) {
+          routes.push(nextPath);
+        } else {
+          const nextVis = new Set(node.visited);
+          nextVis.add(edge.nextId);
+          queue.push({ secId: edge.nextId, path: nextPath, visited: nextVis });
+        }
+      }
+    }
+
+    if (!routes.length) return [];
+
+    // Score candidate routes: prefer fewer doors, but strongly prefer entering from outside the player's aim cone!
+    let bestRoute = routes[0];
+    let bestScore = -1e9;
+    for (let i = 0; i < routes.length; i++) {
+      const r = routes[i];
+      const lastDoor = r[r.length - 1].door;
+      let score = -r.length * 1.4;
+      if (playerAimAngle != null) {
+        const angFromPlayer = Math.atan2(lastDoor.cy - targetY, lastDoor.cx - targetX);
+        const diff = Math.abs(normalizeAngle(angFromPlayer - playerAimAngle));
+        // Higher score when door is to player's side/rear (diff near PI)
+        score += diff * 1.6;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestRoute = r;
+      }
+    }
+
+    // Compile physical waypoints: approach side -> through doorway -> exit side -> target room flank point
+    const waypoints = [];
+    for (let i = 0; i < bestRoute.length; i++) {
+      const step = bestRoute[i];
+      const d = step.door;
+      const fromSec = secById.get(step.fromId);
+      const toSec = secById.get(step.toId);
+      if (!fromSec || !toSec) continue;
+
+      const fromCx = fromSec.x + fromSec.w * 0.5;
+      const fromCy = fromSec.y + fromSec.h * 0.5;
+      const toCx = toSec.x + toSec.w * 0.5;
+      const toCy = toSec.y + toSec.h * 0.5;
+
+      let nx = 0;
+      let ny = 0;
+      if (d.orientation === 'H') {
+        ny = toCy >= fromCy ? 1 : -1;
+      } else {
+        nx = toCx >= fromCx ? 1 : -1;
+      }
+
+      waypoints.push({
+        x: d.cx - nx * 26,
+        y: d.cy - ny * 26,
+        door: d,
+        sectorId: step.fromId,
+        isDoorApproach: true,
+      });
+      waypoints.push({
+        x: d.cx + nx * 30,
+        y: d.cy + ny * 30,
+        door: d,
+        sectorId: step.toId,
+        isDoorExit: true,
+      });
+    }
+
+    waypoints.push({ x: targetX, y: targetY, door: null, sectorId: goalSec.id });
+    return waypoints;
+  }
+
+  function computeStandoffGeometry(captor) {
+    const ang = captor.angle || 0;
+    const cos = Math.cos(ang);
+    const sin = Math.sin(ang);
+    const perpX = -sin;
+    const perpY = cos;
+    return {
+      hostageX: captor.x + cos * 14 - perpX * 2.5,
+      hostageY: captor.y + sin * 14 - perpY * 2.5,
+      exposedHeadX: captor.x + cos * 3 + perpX * 10.0,
+      exposedHeadY: captor.y + sin * 3 + perpY * 10.0,
+      exposedHeadRadius: 9.0,
+    };
+  }
+
+  function resolveStandoffRayHit(ox, oy, dx, dy, maxDist, captor, hostage) {
+    if (!captor || !captor.alive) return null;
+    const geom = computeStandoffGeometry(captor);
+    const hx = hostage ? hostage.x : geom.hostageX;
+    const hy = hostage ? hostage.y : geom.hostageY;
+
+    const tBody = _rayCircleT(ox, oy, dx, dy, captor.x, captor.y, 13.5, maxDist);
+    const tHead = _rayCircleT(ox, oy, dx, dy, geom.exposedHeadX, geom.exposedHeadY, geom.exposedHeadRadius, maxDist);
+    const tHostage =
+      hostage && hostage.alive ? _rayCircleT(ox, oy, dx, dy, hx, hy, 11.5, maxDist) : null;
+
+    const tCaptor = tHead !== null && (tBody === null || tHead < tBody) ? tHead : tBody;
+
+    if (tCaptor === null && tHostage === null) return null;
+
+    // 1. Rear / side flank shot: hits captor cleanly before reaching hostage
+    if (tCaptor !== null && (tHostage === null || tCaptor < tHostage - 1)) {
+      const hitHead = tHead !== null;
+      return { kind: 'enemy', t: tCaptor, isHeadshot: hitHead };
+    }
+
+    // 2. Frontal precision headshot: ray threads cleanly onto captor's exposed peeked head without plowing through hostage's center
+    if (tHead !== null && tHostage !== null) {
+      const headPerp = Math.abs((geom.exposedHeadX - ox) * dy - (geom.exposedHeadY - oy) * dx);
+      const hostagePerp = Math.abs((hx - ox) * dy - (hy - oy) * dx);
+      if (headPerp <= 8.0 && hostagePerp >= 5.5) {
+        return { kind: 'enemy', t: tHead, isHeadshot: true };
+      }
+    }
+
+    // 3. Sloppy frontal center-mass shot hits the human shield
+    if (tHostage !== null) {
+      return { kind: 'civilian', t: tHostage, isHeadshot: false };
+    }
+
+    return null;
+  }
+
+  SC.Tactics = {
+    computeSweeperCone,
+    isPointInEnemyCone,
+    isEnemyConeVisible,
+    planFlankPath,
+    computeStandoffGeometry,
+    resolveStandoffRayHit,
+  };
 
   SC.Ballistics = {
     MATERIALS: BALLISTIC_MATERIALS,
@@ -1389,6 +1864,7 @@
     hasLineOfSight,
     computeConePolygon,
     computeOmniPolygon,
+    computeVisibilityPolygon,
     findBodyInsideClosedRoom,
     findSectorAtPoint,
     computeBounceCeiling,
@@ -1396,6 +1872,11 @@
     pointInPolygon,
     isPointLitByDirectFlash,
     markSpottedHostages,
+    ENEMY_LINGER_MAX_SEC,
+    ENEMY_LINGER_PEAK_ALPHA,
+    computeDirectLightPersistence,
+    updateEnemyLightLinger,
+    computeEnemyLingerAlpha,
     isSectorClearOfHostiles,
     clampPointAlongSegment,
     clampMuzzleOrigin,

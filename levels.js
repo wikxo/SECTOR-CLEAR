@@ -77,9 +77,6 @@
     const doors = [];
 
     // Helper: add wall segment along a horizontal or vertical line with optional door gaps
-    const glassPanes = [];
-    let glassIdCounter = 1;
-
     function sectorAtPoint(px, py) {
       for (let i = 0; i < sectors.length; i++) {
         const s = sectors[i];
@@ -92,89 +89,26 @@
 
     function classifyWallPiece(orientation, fixedCoord, a, b) {
       const len = b - a;
-      if (len < 16) return { material: 'concrete', canGlass: false };
+      if (len < 16) return { material: 'concrete' };
       const samples = [a + Math.min(14, len * 0.25), (a + b) * 0.5, b - Math.min(14, len * 0.25)];
-      let secA = null;
-      let secB = null;
       for (let i = 0; i < samples.length; i++) {
         const p = samples[i];
         const s1 = orientation === 'H' ? sectorAtPoint(p, fixedCoord - 14) : sectorAtPoint(fixedCoord - 14, p);
         const s2 = orientation === 'H' ? sectorAtPoint(p, fixedCoord + 14) : sectorAtPoint(fixedCoord + 14, p);
-        if (!s1 || !s2) return { material: 'concrete', canGlass: false };
+        if (!s1 || !s2) return { material: 'concrete' };
         if (s1.archetype === 'STAIRWELL' || s2.archetype === 'STAIRWELL') {
-          return { material: 'concrete', canGlass: false };
+          return { material: 'concrete' };
         }
         if (s1.archetype === 'VAULT' || s2.archetype === 'VAULT') {
-          return { material: 'concrete', canGlass: false };
+          return { material: 'concrete' };
         }
-        secA = s1;
-        secB = s2;
       }
-      const touchesLobby =
-        (secA && secA.archetype === 'LOBBY') || (secB && secB.archetype === 'LOBBY');
-      return {
-        material: 'drywall',
-        canGlass: !touchesLobby && len >= 118,
-        sectorA: secA ? secA.id : null,
-        sectorB: secB ? secB.id : null,
-      };
+      return { material: 'drywall' };
     }
 
     function pushWallSpan(orientation, fixedCoord, a, b) {
       const halfT = WALL_T * 0.5;
       const cls = classifyWallPiece(orientation, fixedCoord, a, b);
-      // Carve a transparent shatterable interior glass window (56px wide) into select long drywall partitions
-      if (cls.canGlass && glassPanes.length < 4) {
-        const mid = (a + b) * 0.5;
-        const winW = 56;
-        const wa = mid - winW * 0.5;
-        const wb = mid + winW * 0.5;
-        if (wa - a >= 28 && b - wb >= 28) {
-          if (orientation === 'H') {
-            walls.push({ x: a, y: fixedCoord - halfT, w: wa - a, h: WALL_T, material: 'drywall' });
-            glassPanes.push({
-              id: 'glass_' + glassIdCounter++,
-              orientation: 'H',
-              x: wa,
-              y: fixedCoord - 3,
-              w: winW,
-              h: 6,
-              x1: wa,
-              y1: fixedCoord,
-              x2: wb,
-              y2: fixedCoord,
-              cx: mid,
-              cy: fixedCoord,
-              intact: true,
-              sectorA: cls.sectorA,
-              sectorB: cls.sectorB,
-            });
-            walls.push({ x: wb, y: fixedCoord - halfT, w: b - wb, h: WALL_T, material: 'drywall' });
-          } else {
-            walls.push({ x: fixedCoord - halfT, y: a, w: WALL_T, h: wa - a, material: 'drywall' });
-            glassPanes.push({
-              id: 'glass_' + glassIdCounter++,
-              orientation: 'V',
-              x: fixedCoord - 3,
-              y: wa,
-              w: 6,
-              h: winW,
-              x1: fixedCoord,
-              y1: wa,
-              x2: fixedCoord,
-              y2: wb,
-              cx: fixedCoord,
-              cy: mid,
-              intact: true,
-              sectorA: cls.sectorA,
-              sectorB: cls.sectorB,
-            });
-            walls.push({ x: fixedCoord - halfT, y: wb, w: WALL_T, h: b - wb, material: 'drywall' });
-          }
-          return;
-        }
-      }
-
       if (orientation === 'H') {
         walls.push({ x: a, y: fixedCoord - halfT, w: b - a, h: WALL_T, material: cls.material });
       } else {
@@ -324,7 +258,7 @@
     wallSegments.push({ x1: boundsW, y1: boundsH, x2: 0, y2: boundsH, kind: 'wall', material: 'concrete' });
     wallSegments.push({ x1: 0, y1: boundsH, x2: 0, y2: 0, kind: 'wall', material: 'concrete' });
 
-    return { walls, wallSegments, doors, glassPanes };
+    return { walls, wallSegments, doors };
   }
 
   /**
@@ -712,7 +646,7 @@
       { orientation: 'H', cx: 740, cy: 400, width: DOOR_W, sectorA: 'SR-S4', sectorB: 'SR-S6', material: 'wood' },
     ];
 
-    const { walls, wallSegments, doors, glassPanes } = buildWallsAndDoorsFromSectors(sectors, doorSpecs, W, H);
+    const { walls, wallSegments, doors } = buildWallsAndDoorsFromSectors(sectors, doorSpecs, W, H);
     const { props, crates } = populateSectorProps(sectors, doorSpecs, rng, { isSpeedrun: true });
 
     // Place final exit threshold on far right of SR-S6
@@ -806,7 +740,6 @@
       walls,
       wallSegments,
       doors,
-      glassPanes,
       doorSpecs,
       props,
       crates,
@@ -1200,7 +1133,7 @@
       };
     });
 
-    const { walls, wallSegments, doors, glassPanes } = buildWallsAndDoorsFromSectors(sectors, doorSpecs, W, H);
+    const { walls, wallSegments, doors } = buildWallsAndDoorsFromSectors(sectors, doorSpecs, W, H);
     const { props, crates } = populateSectorProps(sectors, doorSpecs, rng, { isSpeedrun: false });
 
     // Place Player Spawn in Entry Lobby facing the doorway exiting the lobby
@@ -1282,6 +1215,7 @@
         armor: armorVal,
         heavy: isHeavy,
         isRoamer,
+        archetype: isHeavy ? 'heavy' : isRoamer ? 'roamer' : 'guard',
         sectorId: sec.id,
         accent: isHeavy ? '#1a1d21' : rng() < 0.33 ? '#6b3131' : rng() < 0.5 ? '#3b4032' : '#232629',
         weapon,
@@ -1358,8 +1292,11 @@
     }
 
     // Place Roamers in Corridors with multi-point patrol routes
+    // Floor 2+ guarantees at least 1 corridor roamer so Flashlight Patrols appear reliably on deeper floors
+    const effectiveRoamerCount = floor >= 2 ? Math.max(1, roamerCount) : roamerCount;
     const corridors = sectors.filter((s) => s.archetype === 'CORRIDOR');
-    for (let r = 0; r < roamerCount && corridors.length > 0; r++) {
+    const createdRoamers = [];
+    for (let r = 0; r < effectiveRoamerCount && corridors.length > 0; r++) {
       const cor = corridors[r % corridors.length];
       const rx = cor.x + 36 + rng() * Math.max(20, cor.w - 72);
       const ry = cor.y + 36 + rng() * Math.max(20, cor.h - 72);
@@ -1375,6 +1312,44 @@
       const wpC = nudgeClear(cor.x + cor.w * 0.5, cor.y + 34, 16, walls, props, cor);
       roamer.waypoints = cor.w >= cor.h ? [wpA, wpB] : [wpC, nudgeClear(cor.x + cor.w * 0.5, cor.y + cor.h - 34, 16, walls, props, cor)];
       enemies.push(roamer);
+      createdRoamers.push(roamer);
+    }
+
+    // --- DEEPER-FLOOR SPECIALIST ARCHETYPES ---
+    // 1. Flashlight Patrols ("sweeper") on Floor 2+: beam telegraphs approach in the dark
+    if (floor >= 2 && createdRoamers.length > 0) {
+      const sweeperQuota = floor >= 6 ? Math.min(2, createdRoamers.length) : 1;
+      for (let i = 0; i < sweeperQuota; i++) {
+        const sw = createdRoamers[i];
+        sw.archetype = 'sweeper';
+        sw.beamRange = 255;
+        sw.beamHalfFov = 0.42;
+        sw.accent = '#7a6938';
+        sw.weapon = floor >= 5 ? 'm4a1' : 'mp9s';
+      }
+    }
+
+    // 2. Flankers ("flanker") on Floor 3+: glass-cannon SMG operators that rotate through adjacent unlocked doors on gunfire
+    if (floor >= 3) {
+      const flankerQuota = floor >= 7 ? 3 : floor >= 5 ? 2 : 1;
+      const flankCands = enemies.filter((e) => {
+        if (e.isRoamer || e.heavy || e.archetype !== 'guard') return false;
+        const sec = sectors.find((s) => s.id === e.sectorId);
+        return sec && sec.archetype !== 'STAIRWELL' && sec.archetype !== 'LOBBY';
+      });
+      for (let i = 0; i < flankerQuota && i < flankCands.length; i++) {
+        const fl = flankCands[i];
+        fl.archetype = 'flanker';
+        fl.armor = 0;
+        fl.hp = 95;
+        fl.maxHp = 95;
+        fl.weapon = 'mp9s';
+        fl.accent = '#2c5364';
+        fl.flankWaypoints = null;
+        fl.flankWpIdx = 0;
+        fl.flankDoorPause = 0;
+        fl.flankCooldown = 0;
+      }
     }
 
     // Place No-Shoot Civilians (weighted toward Breakrooms/Offices/Empty rooms)
@@ -1401,6 +1376,73 @@
       });
     }
 
+    // 3. Hostage Standoffs ("standoff") on Floor 4+: captor uses a civilian as cover with slow hesitation & exposed headshot/flank counterplay
+    if (floor >= 4) {
+      const standoffQuota = floor >= 8 ? 2 : 1;
+      const standoffCands = enemies.filter((e) => {
+        if (e.isRoamer || e.heavy || e.archetype !== 'guard') return false;
+        const sec = sectors.find((s) => s.id === e.sectorId);
+        if (!sec) return false;
+        return (
+          (sec.archetype === 'OFFICE' || sec.archetype === 'BREAKROOM' || sec.archetype === 'STORAGE') &&
+          sec.id !== emptyRoomId &&
+          sec.w >= 140 &&
+          sec.h >= 120
+        );
+      });
+      const usedSecIds = new Set();
+      let spawnedStandoffs = 0;
+      for (let i = 0; i < standoffCands.length && spawnedStandoffs < standoffQuota; i++) {
+        const cap = standoffCands[i];
+        if (usedSecIds.has(cap.sectorId)) continue;
+        const sec = sectors.find((s) => s.id === cap.sectorId);
+        if (!sec) continue;
+        // Center captor slightly away from walls so player has room to flank/lean around the standoff
+        const pullX = cap.x * 0.7 + (sec.x + sec.w * 0.5) * 0.3;
+        const pullY = cap.y * 0.7 + (sec.y + sec.h * 0.5) * 0.3;
+        const safeCap = nudgeClear(pullX, pullY, 22, walls, props, sec);
+        cap.x = safeCap.x;
+        cap.y = safeCap.y;
+        cap.archetype = 'standoff';
+        cap.holdingHostage = true;
+        cap.armor = 0;
+        cap.hp = 95;
+        cap.maxHp = 95;
+        cap.weapon = 'usp45';
+        cap.accent = '#8a3434';
+
+        // Pair with a non-empty-room civilian if available, otherwise spawn a bound hostage
+        let shieldCiv = civilians.find((c) => !c.isShieldHostage && c.sectorId !== emptyRoomId);
+        if (!shieldCiv) {
+          shieldCiv = {
+            id: `f${floor}_civ_standoff_${spawnedStandoffs + 1}`,
+            x: cap.x,
+            y: cap.y,
+            angle: cap.angle,
+            shirt: civShirts[spawnedStandoffs % civShirts.length],
+            sectorId: cap.sectorId,
+            alive: true,
+            hit: false,
+            cowerPhase: rng() * Math.PI * 2,
+          };
+          civilians.push(shieldCiv);
+        }
+        const geom = SC.Tactics
+          ? SC.Tactics.computeStandoffGeometry(cap)
+          : { hostageX: cap.x + Math.cos(cap.angle) * 14, hostageY: cap.y + Math.sin(cap.angle) * 14 };
+        shieldCiv.x = geom.hostageX;
+        shieldCiv.y = geom.hostageY;
+        shieldCiv.angle = cap.angle;
+        shieldCiv.sectorId = cap.sectorId;
+        shieldCiv.isShieldHostage = true;
+        shieldCiv.captorId = cap.id;
+        cap.hostageId = shieldCiv.id;
+
+        usedSecIds.add(cap.sectorId);
+        spawnedStandoffs++;
+      }
+    }
+
     return {
       mode: 'sweep',
       floorNumber: floor,
@@ -1413,7 +1455,6 @@
       walls,
       wallSegments,
       doors,
-      glassPanes,
       doorSpecs,
       props,
       crates,
@@ -1423,7 +1464,7 @@
       exitZone: stairSec.stairZone || { x: stairSec.x + 24, y: stairSec.y + 24, w: 68, h: 60 },
       stairwellSector: stairSec,
       stairwellUnlocked: enemies.length === 0,
-      roamerCount,
+      roamerCount: effectiveRoamerCount,
       emptyRoomId,
     };
   }

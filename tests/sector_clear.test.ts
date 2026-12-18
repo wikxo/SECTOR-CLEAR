@@ -519,10 +519,9 @@ test('Tactical reloads retain +1 chambered round, dry reloads are noticeably slo
   assert.equal(wEmpty.bars, 0);
 });
 
-test('Bullet penetration: rifles punch through drywall, wood doors & glass with reduced damage while concrete & steel stop rounds', () => {
+test('Bullet penetration: rifles punch through wooden doors & drywall with reduced damage while concrete & steel stop rounds', () => {
   const drywallRect = { x: 193, y: 0, w: 14, h: 400, material: 'drywall' };
   const concreteRect = { x: 350, y: 0, w: 14, h: 400, material: 'concrete' };
-  const glassPane = { id: 'g1', x1: 120, y1: 0, x2: 120, y2: 400, intact: true };
 
   const makeRectSegs = (r: any) => [
     { x1: r.x, y1: r.y, x2: r.x + r.w, y2: r.y, kind: 'wall', material: r.material, wallRef: r },
@@ -532,15 +531,15 @@ test('Bullet penetration: rifles punch through drywall, wood doors & glass with 
   ];
 
   const ballisticSegs = [
-    { x1: glassPane.x1, y1: glassPane.y1, x2: glassPane.x2, y2: glassPane.y2, kind: 'glass', material: 'glass', glassRef: glassPane },
+    { x1: 120, y1: 0, x2: 120, y2: 400, kind: 'door', material: 'wood' },
     ...makeRectSegs(drywallRect),
     ...makeRectSegs(concreteRect),
   ];
 
-  // M4A1 rifle (penPower = 2.35): punches glass (120) -> punches drywall (193..207) -> STOPS at concrete (350)
+  // M4A1 rifle (penPower = 2.35): punches wood door (120) -> punches drywall (193..207) -> STOPS at concrete (350)
   const rifleTrace = SC.Ballistics.tracePenetratingRay(50, 200, 0, 500, 80, 2.35, ballisticSegs);
   assert.equal(rifleTrace.segments.length, 3);
-  assert.equal(rifleTrace.segments[0].impact.material, 'glass');
+  assert.equal(rifleTrace.segments[0].impact.material, 'wood');
   assert.equal(rifleTrace.segments[0].impact.penetrated, true);
   assert.equal(rifleTrace.segments[1].impact.material, 'drywall');
   assert.equal(rifleTrace.segments[1].impact.penetrated, true);
@@ -548,41 +547,237 @@ test('Bullet penetration: rifles punch through drywall, wood doors & glass with 
   assert.ok(rifleTrace.segments[2].x1 > 207, 'Ray must emerge cleanly past drywall far face');
   assert.equal(rifleTrace.segments[2].impact.material, 'concrete');
   assert.equal(rifleTrace.segments[2].impact.penetrated, false);
-  assert.ok(rifleTrace.segments[2].damage < 80 && rifleTrace.segments[2].damage > 35, 'Penetrated shot retains reduced damage');
-  assert.equal(rifleTrace.segments[2].penetratedCount, 1);
+  assert.ok(rifleTrace.segments[2].damage < 80 && rifleTrace.segments[2].damage > 25, 'Penetrated shot retains reduced damage');
+  assert.equal(rifleTrace.segments[2].penetratedCount, 2);
 
-  // Stock USP-45 pistol (penPower = 0.95): punches glass (0.25 -> 0.70 left), STOPS at drywall (cost 1.05)
+  // Stock USP-45 pistol (penPower = 0.95): punches wood door (0.68 -> 0.27 left), STOPS at drywall (cost 1.05)
   const pistolTrace = SC.Ballistics.tracePenetratingRay(50, 200, 0, 500, 58, 0.95, ballisticSegs);
   assert.equal(pistolTrace.segments.length, 2);
-  assert.equal(pistolTrace.segments[0].impact.material, 'glass');
+  assert.equal(pistolTrace.segments[0].impact.material, 'wood');
   assert.equal(pistolTrace.segments[0].impact.penetrated, true);
   assert.equal(pistolTrace.segments[1].impact.material, 'drywall');
   assert.equal(pistolTrace.segments[1].impact.penetrated, false);
 });
 
-test('Generated levels classify interior drywall vs concrete and carve transparent interior glass windows that pass flashlight rays', () => {
+test('Generated levels classify interior drywall vs concrete walls with no glass windows', () => {
   const sr = SC.Levels.buildSpeedrunLevel();
   assert.ok(sr.walls.some((w: any) => w.material === 'drywall'), 'Speedrun level must include interior drywall partitions');
   assert.ok(sr.walls.some((w: any) => w.material === 'concrete'), 'Speedrun level must retain reinforced concrete walls');
-  assert.ok(sr.glassPanes && sr.glassPanes.length >= 1, 'Speedrun level must include interior glass windows');
+  assert.equal(sr.glassPanes, undefined, 'Glass mechanics must be removed from generated levels');
 
-  // Glass pane must NOT block flashlight rays (opaqueSegments), yet MUST appear in ballisticSegments while intact
-  const g = sr.glassPanes[0];
-  const opaque = SC.Lighting.collectOpaqueSegments(sr);
-  const ballistic = SC.Ballistics.collectBallisticSegments(sr, opaque);
-  assert.ok(ballistic.length > opaque.length, 'Intact glass must be included in ballisticSegments but omitted from opaqueSegments');
-
-  const nx = g.orientation === 'H' ? 0 : 28;
-  const ny = g.orientation === 'H' ? 28 : 0;
-  assert.equal(
-    SC.Lighting.hasLineOfSight(g.cx - nx, g.cy - ny, g.cx + nx, g.cy + ny, opaque),
-    true,
-    'Flashlight and line of sight must pass cleanly through interior glass windows'
-  );
+  const sw = SC.Levels.buildSweepFloor(1);
+  assert.ok(sw.walls.some((w: any) => w.material === 'drywall'), 'Sweep floor must include interior drywall partitions');
+  assert.ok(sw.walls.some((w: any) => w.material === 'concrete'), 'Sweep floor must retain reinforced concrete walls');
+  assert.equal(sw.glassPanes, undefined, 'Glass mechanics must be removed from Sweep floors');
 });
 
+test('Enemy flash-exit afterglow: distance-scaled <= 0.30s, shorter muzzle/halo windows, instant wall/door cutoff, and far dimmer than hostages', () => {
+  const openSegs: any[] = [];
+  const conePoly = SC.Lighting.computeConePolygon(100, 200, 0, 0.55, 360, openSegs);
+  const haloPoly = SC.Lighting.computeOmniPolygon(100, 200, 46, openSegs);
+  const flashPoly = SC.Lighting.computeOmniPolygon(100, 200, 140, openSegs);
 
+  const closeEnemy: any = { x: 145, y: 200, alive: true };
+  const farEnemy: any = { x: 420, y: 200, alive: true };
+  const enemies = [closeEnemy, farEnemy];
 
+  // 1. Both lit by flashlight cone -> close gets longer linger than far, both strictly <= 0.30s
+  const litState = {
+    bodyX: 100,
+    bodyY: 200,
+    eyeX: 100,
+    eyeY: 200,
+    muzzleX: 100,
+    muzzleY: 200,
+    coneRange: 360,
+    conePoly,
+    selfHaloPoly: haloPoly,
+    selfHaloRadius: 46,
+    flashlightOn: true,
+    flashes: [],
+  };
+  SC.Lighting.updateEnemyLightLinger(enemies, litState, openSegs, 0.016);
+  const closeConeDur = closeEnemy.lingerDuration;
+  assert.ok(closeConeDur <= 0.300001 && closeConeDur > 0.2, 'Close enemy linger capped at <= 0.30s');
+  assert.ok(farEnemy.lingerDuration > 0 && farEnemy.lingerDuration < closeConeDur, 'Farther enemy gets shorter linger duration');
+  assert.equal(SC.Lighting.computeEnemyLingerAlpha(closeEnemy), 0, 'Directly lit enemy does not double-draw in linger pass');
 
+  // 2. Turn flashlight off -> both enter dim linger pass, well below spotted hostage alpha (0.64)
+  const darkState = {
+    ...litState,
+    flashlightOn: false,
+    conePoly: null,
+    selfHaloPoly: null,
+  };
+  SC.Lighting.updateEnemyLightLinger(enemies, darkState, openSegs, 0.016);
+  const closeAlpha = SC.Lighting.computeEnemyLingerAlpha(closeEnemy);
+  const farAlpha = SC.Lighting.computeEnemyLingerAlpha(farEnemy);
+  assert.ok(closeAlpha > 0 && closeAlpha <= 0.24, 'Lingering enemy peak alpha stays <= 0.24 (far dimmer than 0.64 hostages)');
+  assert.ok(farAlpha > 0 && farAlpha < closeAlpha, 'Farther lingering enemy starts dimmer than close enemy');
 
+  // 3. After 0.30s total, linger must completely extinguish
+  SC.Lighting.updateEnemyLightLinger(enemies, darkState, openSegs, 0.30);
+  assert.equal(SC.Lighting.computeEnemyLingerAlpha(closeEnemy), 0, 'Afterglow must fully end within 0.30s');
+  assert.equal(SC.Lighting.computeEnemyLingerAlpha(farEnemy), 0);
 
+  // 4. Muzzle flash & body halo trigger significantly shorter linger than close flashlight cone
+  const flashInfo = SC.Lighting.computeDirectLightPersistence(130, 200, {
+    bodyX: 100,
+    bodyY: 200,
+    flashlightOn: false,
+    conePoly: null,
+    selfHaloPoly: null,
+    flashes: [{ x: 100, y: 200, radius: 140, alpha: 0.9, poly: flashPoly }],
+  });
+  const haloInfo = SC.Lighting.computeDirectLightPersistence(120, 200, {
+    bodyX: 100,
+    bodyY: 200,
+    flashlightOn: false,
+    conePoly: null,
+    selfHaloPoly: haloPoly,
+    selfHaloRadius: 46,
+    flashes: [],
+  });
+  assert.ok(flashInfo.lit && flashInfo.duration <= 0.12 && flashInfo.duration < closeConeDur * 0.5, 'Muzzle flash linger is significantly shorter than flashlight cone');
+  assert.ok(haloInfo.lit && haloInfo.duration <= 0.11 && haloInfo.duration < closeConeDur * 0.5, 'Body halo linger is significantly shorter than flashlight cone');
+
+  // 5. Wall or closed door blocking LOS hides lingering enemy immediately
+  const coverEnemy: any = { x: 180, y: 200, alive: true };
+  SC.Lighting.updateEnemyLightLinger([coverEnemy], litState, openSegs, 0.016);
+  const wallBetween = [{ x1: 140, y1: 100, x2: 140, y2: 300, kind: 'door' }];
+  SC.Lighting.updateEnemyLightLinger([coverEnemy], darkState, wallBetween, 0.016);
+  assert.equal(coverEnemy.lingerTimer, 0, 'Closed door or wall must immediately zero lingerTimer');
+  assert.equal(SC.Lighting.computeEnemyLingerAlpha(coverEnemy), 0, 'Occluded enemy must immediately hide');
+});
+
+test('Deeper-floor Sweep archetype scaling: Sweepers on F2+, Flankers on F3+, Hostage Standoffs on F4+ with fair stats', () => {
+  const f1 = SC.Levels.buildSweepFloor(1);
+  assert.equal(f1.enemies.filter((e: any) => e.archetype === 'sweeper').length, 0, 'Floor 1 has no Sweepers');
+  assert.equal(f1.enemies.filter((e: any) => e.archetype === 'flanker').length, 0, 'Floor 1 has no Flankers');
+  assert.equal(f1.enemies.filter((e: any) => e.archetype === 'standoff').length, 0, 'Floor 1 has no Standoffs');
+
+  const f2 = SC.Levels.buildSweepFloor(2);
+  assert.ok(f2.enemies.some((e: any) => e.archetype === 'sweeper'), 'Floor 2+ must spawn a Flashlight Patrol (sweeper)');
+
+  const f3 = SC.Levels.buildSweepFloor(3);
+  const flankers3 = f3.enemies.filter((e: any) => e.archetype === 'flanker');
+  assert.ok(flankers3.length >= 1, 'Floor 3+ must spawn Flankers');
+  assert.equal(flankers3[0].armor, 0, 'Flankers remain unarmored glass cannons for fair counterplay');
+
+  const f4 = SC.Levels.buildSweepFloor(4);
+  const standoffs4 = f4.enemies.filter((e: any) => e.archetype === 'standoff' && e.holdingHostage);
+  assert.ok(standoffs4.length >= 1, 'Floor 4+ must spawn at least one Hostage Standoff');
+  const cap = standoffs4[0];
+  const shieldCiv = f4.civilians.find((c: any) => c.id === cap.hostageId);
+  assert.ok(shieldCiv && shieldCiv.isShieldHostage && shieldCiv.captorId === cap.id, 'Standoff captor must be paired with a shield hostage');
+  const capSec = f4.sectors.find((s: any) => s.id === cap.sectorId);
+  assert.ok(capSec && capSec.archetype !== 'LOBBY' && capSec.archetype !== 'STAIRWELL', 'Standoff never spawns in Lobby or Stairwell');
+});
+
+test('Flashlight Patrol beam detection and Flanker door-graph BFS route selection prefer flanking doorways', () => {
+  // 1. Flashlight Patrol beam cone clips against walls & detects player inside cone
+  const sweeper: any = { id: 'sw1', x: 100, y: 200, angle: 0, alive: true, archetype: 'sweeper', state: 'PATROL', beamRange: 255, beamHalfFov: 0.42 };
+  const wallSegs = [{ x1: 220, y1: 120, x2: 220, y2: 280, kind: 'wall' }];
+  const cone = SC.Tactics.computeSweeperCone(sweeper, wallSegs);
+  assert.ok(cone && cone.poly.length >= 3);
+  assert.equal(SC.Tactics.isPointInEnemyCone(180, 200, cone), true, 'Player inside sweeper beam is detected');
+  assert.equal(SC.Tactics.isPointInEnemyCone(250, 200, cone), false, 'Player behind solid wall is hidden from sweeper beam');
+  assert.equal(SC.Tactics.isPointInEnemyCone(100, 120, cone), false, 'Player outside sweeper cone FOV is hidden');
+
+  // 2. Flanker BFS chooses alternate side door away from where player is aiming
+  const mockLevel = {
+    sectors: [
+      { id: 'S_START', x: 0, y: 0, w: 200, h: 200, archetype: 'OFFICE' },
+      { id: 'S_HALL', x: 0, y: 200, w: 400, h: 120, archetype: 'CORRIDOR' },
+      { id: 'S_GOAL', x: 200, y: 0, w: 200, h: 200, archetype: 'STORAGE' },
+    ],
+    doors: [
+      // Direct door on the West wall of S_GOAL (player is aiming West = PI right at this door!)
+      { id: 'D_DIRECT', cx: 200, cy: 100, orientation: 'V', sectorA: 'S_START', sectorB: 'S_GOAL', lockedStairwell: false, breachOnly: false },
+      // Alternate flank route via S_HALL entering S_GOAL from the South door
+      { id: 'D_HALL_A', cx: 100, cy: 200, orientation: 'H', sectorA: 'S_START', sectorB: 'S_HALL', lockedStairwell: false, breachOnly: false },
+      { id: 'D_SOUTH', cx: 300, cy: 200, orientation: 'H', sectorA: 'S_HALL', sectorB: 'S_GOAL', lockedStairwell: false, breachOnly: false },
+    ],
+  };
+  const flanker: any = { x: 80, y: 100, sectorId: 'S_START', archetype: 'flanker' };
+  const route = SC.Tactics.planFlankPath(flanker, 300, 100, mockLevel, Math.PI);
+  assert.ok(route.length >= 3, 'Flanker computes multi-waypoint door route');
+  const doorIds = route.filter((w: any) => w.door).map((w: any) => w.door.id);
+  assert.ok(doorIds.includes('D_SOUTH'), 'Flanker prefers flanking South door when player is aiming straight at West door');
+});
+
+test('Hostage Standoff balance: sloppy center spray hits hostage, while precision headshot and side/rear flank hit captor cleanly', () => {
+  const captor: any = { id: 'cap1', x: 300, y: 200, angle: Math.PI, alive: true, archetype: 'standoff', holdingHostage: true };
+  const geom = SC.Tactics.computeStandoffGeometry(captor);
+  const hostage: any = { id: 'civ1', x: geom.hostageX, y: geom.hostageY, alive: true, isShieldHostage: true };
+
+  // 1. Sloppy center-mass shot from the front (left -> right directly into hostage center)
+  const sloppyHit = SC.Tactics.resolveStandoffRayHit(150, 200, 1, 0, 300, captor, hostage);
+  assert.ok(sloppyHit && sloppyHit.kind === 'civilian', 'Center-mass spray from the front hits the human shield');
+
+  // 2. Clean precision shot aimed straight at captor's exposed peeked head (y = exposedHeadY)
+  const headDx = geom.exposedHeadX - 150;
+  const headDy = geom.exposedHeadY - 200;
+  const headLen = Math.hypot(headDx, headDy);
+  const headHit = SC.Tactics.resolveStandoffRayHit(150, 200, headDx / headLen, headDy / headLen, 300, captor, hostage);
+  assert.ok(headHit && headHit.kind === 'enemy' && headHit.isHeadshot, 'Aimed shot at exposed head scores a clean headshot past the hostage');
+
+  // 3. Flank shot from behind/side (right -> left directly into captor's exposed back)
+  const rearHit = SC.Tactics.resolveStandoffRayHit(420, 200, -1, 0, 300, captor, hostage);
+  assert.ok(rearHit && rearHit.kind === 'enemy', 'Rear/side flank shot hits captor directly without harming hostage');
+});
+
+test('Enemy flashlight cone stays invisible behind closed doors and appears once the door opens', () => {
+  // Dividing wall at x=200 with a 60px doorway from y=170 to y=230
+  const wallSegs = [
+    { x1: 200, y1: 0, x2: 200, y2: 170, kind: 'wall', material: 'concrete' },
+    { x1: 200, y1: 230, x2: 200, y2: 400, kind: 'wall', material: 'concrete' },
+  ];
+  const door = {
+    hingeX: 200,
+    hingeY: 170,
+    baseAngle: Math.PI * 0.5,
+    currentAngle: 0,
+    length: 60,
+    width: 60,
+    openProgress: 0,
+    breached: false,
+    material: 'wood',
+  };
+  const level = { wallSegments: wallSegs, props: [], doors: [door] };
+
+  const sweeper = { id: 'sw_door', alive: true, archetype: 'sweeper', state: 'PATROL', x: 310, y: 200, angle: Math.PI, beamRange: 255, beamHalfFov: 0.42 };
+
+  // 1. Door CLOSED: player at (120, 200) must NOT see the sweeper's flashlight at all
+  const closedSegs = SC.Lighting.collectOpaqueSegments(level);
+  const closedCone = SC.Tactics.computeSweeperCone(sweeper, closedSegs);
+  assert.ok(closedCone, 'Sweeper cone exists on its own side of the door');
+  assert.equal(
+    SC.Tactics.isEnemyConeVisible(120, 200, closedCone, closedSegs),
+    false,
+    'Sweeper flashlight is invisible while the separating door is closed'
+  );
+  const closedLos = SC.Lighting.computeVisibilityPolygon(120, 200, 500, closedSegs);
+  assert.equal(
+    SC.Lighting.pointInPolygon(260, 200, closedLos),
+    false,
+    'Player visibility polygon does not cross a closed door'
+  );
+
+  // 2. Door OPEN: player at (120, 200) immediately sees the sweeper's beam through the open doorway
+  door.currentAngle = Math.PI * 0.52;
+  door.openProgress = 1;
+  const openSegs = SC.Lighting.collectOpaqueSegments(level);
+  const openCone = SC.Tactics.computeSweeperCone(sweeper, openSegs);
+  assert.equal(
+    SC.Tactics.isEnemyConeVisible(120, 200, openCone, openSegs),
+    true,
+    'Sweeper flashlight becomes visible once the separating door opens'
+  );
+  const openLos = SC.Lighting.computeVisibilityPolygon(120, 200, 500, openSegs);
+  assert.equal(
+    SC.Lighting.pointInPolygon(260, 200, openLos),
+    true,
+    'Player visibility polygon extends through the open doorway'
+  );
+});

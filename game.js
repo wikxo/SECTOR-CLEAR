@@ -133,6 +133,8 @@
       stunSway,
       telegraph,
       awareness,
+      archetype,
+      holdingHostage,
     } = opts;
 
     const scale = heavy ? 1.18 : 1.0;
@@ -286,12 +288,12 @@
       ctx.fillRect(barrelTip + 1.2, -1.9, 1.2, 3.8);
     }
 
-    // Visual Light Module bezel
+    // Visual Light Module bezel (brightened on player & Flashlight Patrol sweepers)
     const lampW = ld.light === 'flood_lens' ? 3.2 : ld.light === 'tight_beam' ? 4.8 : 3.6;
     ctx.fillStyle = '#4a525c';
     ctx.fillRect(barrelTip - 5, 1.8, lampW, 2.2);
-    ctx.fillStyle = '#fff2d6';
-    ctx.fillRect(barrelTip - 5 + lampW - 0.8, 2.1, 1.0, 1.6);
+    ctx.fillStyle = archetype === 'sweeper' ? '#ffe4ad' : '#fff2d6';
+    ctx.fillRect(barrelTip - 5 + lampW - 0.8, 2.1, archetype === 'sweeper' ? 1.5 : 1.0, 1.6);
 
     // Visual Optic housing
     if (ld.optic === 'red_dot') {
@@ -308,7 +310,26 @@
 
     ctx.restore();
 
-    // 5. High-Cut Helmet & Comms / Bandana
+    // Hostage Standoff grip arm reaching forward onto hostage shoulder
+    if (holdingHostage) {
+      ctx.strokeStyle = torsoColor || '#262b31';
+      ctx.lineWidth = 4.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(2, -7.5);
+      ctx.lineTo(12, -5.0);
+      ctx.stroke();
+      ctx.fillStyle = '#1c1f24';
+      ctx.beginPath();
+      ctx.arc(13, -4.8, 2.3, 0, TWO_PI);
+      ctx.fill();
+    }
+
+    // 5. High-Cut Helmet & Comms / Bandana (offset +3, +8.5 on standoff captors to expose right temple for clean headshot)
+    const headOx = holdingHostage ? 3 : 0;
+    const headOy = holdingHostage ? 10.0 : 0;
+    ctx.save();
+    ctx.translate(headOx, headOy);
     ctx.fillStyle = hitFlash > 0 ? '#ffffff' : helmetColor || '#262b31';
     ctx.beginPath();
     ctx.arc(0, 0, 7.6, 0, TWO_PI);
@@ -318,17 +339,17 @@
     ctx.stroke();
 
     // Side ear-pro cup nubs
-    ctx.fillStyle = '#181c21';
+    ctx.fillStyle = archetype === 'flanker' ? '#2c5364' : '#181c21';
     ctx.fillRect(-2.5, -9.2, 5, 2.2);
     ctx.fillRect(-2.5, 7.0, 5, 2.2);
 
-    // Front NVG mount bracket (player) or bandana stripe (hostile)
+    // Front NVG mount bracket (player) or archetype accent stripe (hostile)
     if (isPlayer) {
       ctx.fillStyle = '#3c434c';
       ctx.fillRect(5.2, -2.4, 3.0, 4.8);
     } else if (accentColor && accentColor !== '#232629') {
       ctx.strokeStyle = accentColor;
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = archetype === 'standoff' || archetype === 'sweeper' ? 2.5 : 2.2;
       ctx.beginPath();
       ctx.arc(0, 0, 6.2, -1.2, 1.2);
       ctx.stroke();
@@ -340,12 +361,15 @@
     ctx.beginPath();
     ctx.arc(0, 0, 5.2, -0.85, 0.85);
     ctx.stroke();
+    ctx.restore();
 
-    // Hostile telegraph shoulder glint
+    // Hostile telegraph shoulder glint (amber/crimson standoff warning at peeked temple)
     if (telegraph > 0) {
-      ctx.fillStyle = `rgba(255, 86, 64, ${0.45 + Math.sin(telegraph * 28) * 0.35})`;
+      ctx.fillStyle = holdingHostage
+        ? `rgba(245, 166, 56, ${0.52 + Math.sin(telegraph * 18) * 0.34})`
+        : `rgba(255, 86, 64, ${0.45 + Math.sin(telegraph * 28) * 0.35})`;
       ctx.beginPath();
-      ctx.arc(barrelTip + 2, 0, 3.2, 0, TWO_PI);
+      ctx.arc(holdingHostage ? barrelTip : barrelTip + 2, holdingHostage ? 6 : 0, 3.2, 0, TWO_PI);
       ctx.fill();
     }
 
@@ -461,22 +485,23 @@
     ctx.stroke();
 
     // Clearly visible raised empty arms & open pale hands out in front/sides
-    const sway = Math.sin(time * 4.2 + civ.cowerPhase) * 1.1;
+    const trembleSpd = civ.isShieldHostage ? 10.5 : 4.2;
+    const sway = Math.sin(time * trembleSpd + civ.cowerPhase) * (civ.isShieldHostage ? 1.4 : 1.1);
     ctx.strokeStyle = civ.shirt;
     ctx.lineWidth = 3.8;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(2, -9.5);
-    ctx.lineTo(11, -11 + sway);
+    ctx.lineTo(civ.isShieldHostage ? 9.5 : 11, (civ.isShieldHostage ? -9.5 : -11) + sway);
     ctx.moveTo(2, 9.5);
-    ctx.lineTo(11, 11 - sway);
+    ctx.lineTo(civ.isShieldHostage ? 9.5 : 11, (civ.isShieldHostage ? 9.5 : 11) - sway);
     ctx.stroke();
 
     // Open empty hands (unmistakable pale skin tone, no rifle silhouette)
     ctx.fillStyle = '#d4b59c';
     ctx.beginPath();
-    ctx.arc(12.5, -11.5 + sway, 3.1, 0, TWO_PI);
-    ctx.arc(12.5, 11.5 - sway, 3.1, 0, TWO_PI);
+    ctx.arc(civ.isShieldHostage ? 10.8 : 12.5, (civ.isShieldHostage ? -9.8 : -11.5) + sway, 3.1, 0, TWO_PI);
+    ctx.arc(civ.isShieldHostage ? 10.8 : 12.5, (civ.isShieldHostage ? 9.8 : 11.5) - sway, 3.1, 0, TWO_PI);
     ctx.fill();
 
     // Head (hair/skin, no tactical helmet)
@@ -762,78 +787,6 @@
       const w = walls[i];
       ctx.fillStyle = w.material === 'drywall' ? 'rgba(226, 218, 204, 0.22)' : 'rgba(170, 184, 198, 0.14)';
       ctx.fillRect(w.x + 2, w.y + 2, Math.max(0, w.w - 4), 1.5);
-    }
-  }
-
-  function drawGlassWindows(ctx, glassPanes) {
-    if (!glassPanes || !glassPanes.length) return;
-    for (let i = 0; i < glassPanes.length; i++) {
-      const g = glassPanes[i];
-      const isH = g.orientation === 'H';
-      ctx.save();
-      // Aluminum window frame end-jamb mullions
-      ctx.fillStyle = '#363f48';
-      if (isH) {
-        ctx.fillRect(g.x - 1, g.cy - 4, 4, 8);
-        ctx.fillRect(g.x + g.w - 3, g.cy - 4, 4, 8);
-        // Low sill line
-        ctx.fillStyle = 'rgba(54, 63, 72, 0.55)';
-        ctx.fillRect(g.x + 3, g.cy - 2.5, g.w - 6, 5);
-      } else {
-        ctx.fillRect(g.cx - 4, g.y - 1, 8, 4);
-        ctx.fillRect(g.cx - 4, g.y + g.h - 3, 8, 4);
-        ctx.fillStyle = 'rgba(54, 63, 72, 0.55)';
-        ctx.fillRect(g.cx - 2.5, g.y + 3, 5, g.h - 6);
-      }
-
-      if (g.intact) {
-        // Tempered cyan-tinted glass sheet + crisp specular glint
-        ctx.fillStyle = 'rgba(142, 214, 238, 0.36)';
-        if (isH) {
-          ctx.fillRect(g.x + 2, g.cy - 2, g.w - 4, 4);
-          ctx.strokeStyle = 'rgba(220, 246, 255, 0.72)';
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(g.x + 6, g.cy - 0.5);
-          ctx.lineTo(g.x + g.w * 0.45, g.cy - 0.5);
-          ctx.moveTo(g.x + g.w * 0.62, g.cy + 0.5);
-          ctx.lineTo(g.x + g.w - 6, g.cy + 0.5);
-          ctx.stroke();
-        } else {
-          ctx.fillRect(g.cx - 2, g.y + 2, 4, g.h - 4);
-          ctx.strokeStyle = 'rgba(220, 246, 255, 0.72)';
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(g.cx - 0.5, g.y + 6);
-          ctx.lineTo(g.cx - 0.5, g.y + g.h * 0.45);
-          ctx.moveTo(g.cx + 0.5, g.y + g.h * 0.62);
-          ctx.lineTo(g.cx + 0.5, g.y + g.h - 6);
-          ctx.stroke();
-        }
-      } else {
-        // Shattered window frame: tiny jagged glass teeth along the jambs
-        ctx.fillStyle = 'rgba(186, 232, 246, 0.65)';
-        if (isH) {
-          ctx.beginPath();
-          ctx.moveTo(g.x + 3, g.cy - 2);
-          ctx.lineTo(g.x + 9, g.cy);
-          ctx.lineTo(g.x + 3, g.cy + 2);
-          ctx.moveTo(g.x + g.w - 3, g.cy - 2);
-          ctx.lineTo(g.x + g.w - 9, g.cy + 0.5);
-          ctx.lineTo(g.x + g.w - 3, g.cy + 2);
-          ctx.fill();
-        } else {
-          ctx.beginPath();
-          ctx.moveTo(g.cx - 2, g.y + 3);
-          ctx.lineTo(g.cx, g.y + 9);
-          ctx.lineTo(g.cx + 2, g.y + 3);
-          ctx.moveTo(g.cx - 2, g.y + g.h - 3);
-          ctx.lineTo(g.cx + 0.5, g.y + g.h - 9);
-          ctx.lineTo(g.cx + 2, g.y + g.h - 3);
-          ctx.fill();
-        }
-      }
-      ctx.restore();
     }
   }
 
@@ -2412,21 +2365,41 @@
       // Loud breach alerts nearby hostiles through walls based on noise level
       this._alertEnemiesByNoise(door.cx, door.cy, 320, false);
 
-      // Stun any hostile standing directly behind the breached door (~1.8s)
+      // Stun any hostile standing behind the breached door (~1.85s); breach shock also breaks hostage standoffs within 135px
       let stunnedAny = false;
+      let brokeStandoff = false;
       for (const e of this.level.enemies) {
         if (!e.alive) continue;
         const dist = Math.hypot(e.x - door.cx, e.y - door.cy);
-        if (dist <= 78) {
+        const stunRad = e.archetype === 'standoff' && e.holdingHostage ? 135 : 78;
+        if (dist <= stunRad) {
           e.state = 'STUNNED';
-          e.stunTimer = 1.85;
+          e.stunTimer = e.archetype === 'standoff' ? 2.4 : 1.85;
           e.wasStunned = true;
           e.telegraphTimer = 0;
+          if (e.holdingHostage) {
+            this._releaseStandoffHostage(e);
+            brokeStandoff = true;
+          }
           stunnedAny = true;
         }
       }
-      if (stunnedAny) {
+      if (brokeStandoff) {
+        this._showToast('BREACH SHOCK — HOSTAGE RELEASED', 'success');
+      } else if (stunnedAny) {
         this._showToast('HOSTILE STUNNED BY BREACH', 'success');
+      }
+    }
+
+    _releaseStandoffHostage(captor) {
+      if (!captor || !this.level) return;
+      captor.holdingHostage = false;
+      if (captor.hostageId) {
+        const civ = this.level.civilians.find((c) => c.id === captor.hostageId);
+        if (civ) {
+          civ.isShieldHostage = false;
+          civ.captorId = null;
+        }
       }
     }
 
@@ -2448,7 +2421,45 @@
         });
       }
 
-      return SC.Stealth.propagateNoise(nx, ny, radius, !!isGunshot, this.level.enemies, segs);
+      const alerted = SC.Stealth.propagateNoise(nx, ny, radius, !!isGunshot, this.level.enemies, segs);
+
+      // Flankers actively plot a multi-door flank route when they hear gunfire (max 2 active flankers at once)
+      if (isGunshot && alerted && alerted.length && SC.Tactics) {
+        let activeFlankers = this.level.enemies.filter((e) => e.alive && e.state === 'FLANK').length;
+        for (let i = 0; i < alerted.length && activeFlankers < 2; i++) {
+          const fl = alerted[i];
+          if (
+            !fl ||
+            !fl.alive ||
+            fl.archetype !== 'flanker' ||
+            fl.state === 'ENGAGE' ||
+            fl.state === 'TELEGRAPH' ||
+            fl.state === 'STUNNED' ||
+            (fl.flankCooldown || 0) > 0
+          ) {
+            continue;
+          }
+          const route = SC.Tactics.planFlankPath(
+            fl,
+            nx,
+            ny,
+            this.level,
+            this.player ? this.player.angle : null
+          );
+          if (route && route.length >= 2) {
+            fl.state = 'FLANK';
+            fl.flankWaypoints = route;
+            fl.flankWpIdx = 0;
+            fl.flankTimer = 11.5;
+            fl.flankDoorPause = 0;
+            fl.flankStepAcc = 0;
+            fl.flankCooldown = 3.5;
+            activeFlankers++;
+          }
+        }
+      }
+
+      return alerted;
     }
 
     _spawnParticles(x, y, baseAngle, count, color, speed, life) {
@@ -2580,9 +2591,25 @@
           let hitTarget = null;
           let isHeadshot = false;
 
-          // Check Hostiles along this ray segment
+          // Check Hostiles (including balanced Hostage Standoff precision/flank hit resolution)
+          const handledShieldCivIds = new Set();
           for (const e of this.level.enemies) {
             if (!e.alive) continue;
+            if (e.archetype === 'standoff' && e.holdingHostage && e.hostageId && SC.Tactics) {
+              const shieldCiv = this.level.civilians.find((c) => c.id === e.hostageId && c.alive);
+              if (shieldCiv) {
+                handledShieldCivIds.add(shieldCiv.id);
+                const sHit = SC.Tactics.resolveStandoffRayHit(seg.x1, seg.y1, dx, dy, bestT, e, shieldCiv);
+                if (sHit && sHit.t < bestT) {
+                  bestT = sHit.t;
+                  hitKind = sHit.kind;
+                  hitTarget = sHit.kind === 'enemy' ? e : shieldCiv;
+                  isHeadshot = !!sHit.isHeadshot;
+                }
+                continue;
+              }
+            }
+
             const bodyR = e.heavy ? 16 : 13.5;
             const t = rayCircleIntersect(seg.x1, seg.y1, dx, dy, e.x, e.y, bodyR, bestT);
             if (t !== null && t < bestT) {
@@ -2596,9 +2623,9 @@
             }
           }
 
-          // Check No-Shoot Civilians along this ray segment
+          // Check No-Shoot Civilians along this ray segment (excluding shield hostages already resolved above)
           for (const c of this.level.civilians) {
-            if (!c.alive) continue;
+            if (!c.alive || handledShieldCivIds.has(c.id)) continue;
             const t = rayCircleIntersect(seg.x1, seg.y1, dx, dy, c.x, c.y, 12.5, bestT);
             if (t !== null && t < bestT) {
               bestT = t;
@@ -2636,9 +2663,7 @@
               }
             }
 
-            if (imp.glassRef && imp.glassRef.intact) {
-              this._shatterGlassPane(imp.glassRef, shotAngle, opaqueSegments);
-            } else if (imp.penetrated) {
+            if (imp.penetrated) {
               SC.Textures.stampBulletMark(this.decals, imp.x, imp.y, shotAngle);
               const dustCol = imp.material === 'wood' ? '#8c6f4e' : '#d2cec4';
               this._spawnParticles(imp.x, imp.y, shotAngle + Math.PI, 4, dustCol, 90, 0.24);
@@ -2662,17 +2687,6 @@
       }
 
       if (anyHit) this.srShotsHit++;
-    }
-
-    _shatterGlassPane(glass, impactAngle, opaqueSegments) {
-      if (!glass || !glass.intact) return;
-      glass.intact = false;
-      SC.Audio.playGlassShatter();
-      SC.Textures.stampGlassShards(this.decals, glass.cx, glass.cy, impactAngle, 14);
-      this._spawnParticles(glass.cx, glass.cy, impactAngle, 14, '#bce8f7', 165, 0.36);
-      this._spawnParticles(glass.cx, glass.cy, impactAngle + Math.PI, 6, '#e0f6ff', 105, 0.28);
-      // Shattering glass creates localized noise that alerts nearby rooms
-      this._alertEnemiesByNoise(glass.cx, glass.cy, 280, false, opaqueSegments);
     }
 
     _applyDamageToEnemy(e, rawDamage, armorPen, isHeadshot, shotAngle, viaWallBang) {
@@ -2706,6 +2720,15 @@
       SC.Textures.stampBloodMark(this.decals, e.x, e.y, shotAngle);
 
       if (e.hp <= 0 && e.alive) {
+        const rescuedHostage =
+          e.archetype === 'standoff' &&
+          e.holdingHostage &&
+          e.hostageId &&
+          this.level.civilians.some((c) => c.id === e.hostageId && c.alive);
+        if (e.holdingHostage) {
+          this._releaseStandoffHostage(e);
+        }
+
         e.alive = false;
         e.koTimer = 0;
         this.hitstopTimer = 0.032; // subtle tactile kill hitstop
@@ -2727,12 +2750,16 @@
         if (this.mode === 'sweep' && this.sweepRun) {
           const isCleanBreach = e.wasStunned && e.stunTimer > 0;
           const mult = this.level.difficulty.scMult;
-          let reward = Math.round((e.heavy ? 26 : 12) * mult);
+          let reward = Math.round((e.heavy ? 26 : e.archetype === 'flanker' || e.archetype === 'sweeper' ? 16 : 12) * mult);
           if (isHeadshot) {
             reward += Math.round(4 * mult);
             this.sweepRun.headshots++;
           }
-          if (isCleanBreach) {
+          if (rescuedHostage) {
+            const rescueBonus = Math.round(18 * mult);
+            reward += rescueBonus;
+            this._showToast(`HOSTAGE RESCUED +${rescueBonus} SC`, 'success');
+          } else if (isCleanBreach) {
             reward += Math.round(10 * mult);
             this.sweepRun.cleanBreaches++;
             this._showToast(`CLEAN BREACH +${reward} SC`, 'success');
@@ -2920,6 +2947,18 @@
           continue;
         }
         if (e.awareness == null) e.awareness = 0;
+        if (e.flankCooldown > 0) e.flankCooldown = Math.max(0, e.flankCooldown - dt);
+        if (e.doorEmergeBuffer > 0) e.doorEmergeBuffer = Math.max(0, e.doorEmergeBuffer - dt);
+
+        // Maintain Hostage Standoff pairing (release automatically if hostage was killed)
+        let shieldCiv = null;
+        if (e.archetype === 'standoff' && e.holdingHostage && e.hostageId) {
+          shieldCiv = this.level.civilians.find((c) => c.id === e.hostageId);
+          if (!shieldCiv || !shieldCiv.alive) {
+            this._releaseStandoffHostage(e);
+            shieldCiv = null;
+          }
+        }
 
         // STUNNED state (caught behind breached door)
         if (e.state === 'STUNNED') {
@@ -2933,7 +2972,13 @@
         }
 
         const awareness = e.awareness || 0;
-        const telegraphDuration = clamp(baseTelegraphDuration * (1 - 0.22 * awareness), 0.24, 0.72);
+        const isStandoffActive = e.archetype === 'standoff' && e.holdingHostage && shieldCiv;
+        let telegraphDuration = isStandoffActive
+          ? clamp(baseTelegraphDuration * 2.4, 1.1, 1.45)
+          : clamp(baseTelegraphDuration * (1 - 0.22 * awareness), 0.24, 0.72);
+        if (e.doorEmergeBuffer > 0) {
+          telegraphDuration += 0.14;
+        }
 
         const dx = p.x - e.x;
         const dy = p.y - e.y;
@@ -2948,24 +2993,52 @@
         const fovHalf = Math.min(1.5, baseFovHalf * (1 + 0.22 * awareness));
         const peripheralRange = 75 + 28 * awareness;
 
+        // Flashlight Patrol ("sweeper"): their beam catches even a lights-off player in the dark
+        let caughtBySweeperBeam = false;
+        if (e.archetype === 'sweeper' && SC.Tactics) {
+          const swCone = SC.Tactics.computeSweeperCone(e, opaqueSegments);
+          if (swCone && SC.Tactics.isPointInEnemyCone(p.x, p.y, swCone)) {
+            caughtBySweeperBeam = true;
+          }
+        }
+
         const canSee =
-          distToPlayer <= detectRange &&
-          (angleDiff <= fovHalf || distToPlayer < peripheralRange) &&
-          SC.Lighting.hasLineOfSight(e.x, e.y, p.x, p.y, opaqueSegments);
+          caughtBySweeperBeam ||
+          (distToPlayer <= detectRange &&
+            (angleDiff <= fovHalf || distToPlayer < peripheralRange) &&
+            SC.Lighting.hasLineOfSight(e.x, e.y, p.x, p.y, opaqueSegments));
 
         if (canSee) {
           e.awareness = Math.min(1.0, Math.max(e.awareness, 0.85) + dt * 0.4);
           e.minAwareness = Math.max(e.minAwareness || 0, 0.45);
-          e.angle = lerpAngle(e.angle, angleToPlayer, clamp(dt * (7.5 + 2.0 * awareness), 0, 1));
+          // Standoff captors turn VERY slowly while gripping a hostage so players can flank around them!
+          const turnRate = isStandoffActive ? 1.85 : e.archetype === 'sweeper' ? 5.6 : 7.5 + 2.0 * awareness;
+          e.angle = lerpAngle(e.angle, angleToPlayer, clamp(dt * turnRate, 0, 1));
           if (e.state !== 'TELEGRAPH' && e.state !== 'ENGAGE') {
             e.state = 'TELEGRAPH';
             e.telegraphTimer = telegraphDuration;
-            e.fireCooldown = 0.12;
+            e.fireCooldown = isStandoffActive ? 0.25 : 0.12;
           }
         } else if (e.state === 'TELEGRAPH' || e.state === 'ENGAGE') {
-          e.state = 'ALERT';
-          e.alertTarget = { x: p.x, y: p.y, timer: 5.0, reason: 'lost_visual' };
-          e.telegraphTimer = 0;
+          if (e.archetype === 'flanker' && SC.Tactics) {
+            const reRoute = SC.Tactics.planFlankPath(e, p.x, p.y, this.level, p.angle);
+            if (reRoute && reRoute.length >= 2) {
+              e.state = 'FLANK';
+              e.flankWaypoints = reRoute;
+              e.flankWpIdx = 0;
+              e.flankTimer = 10.0;
+              e.flankDoorPause = 0;
+              e.telegraphTimer = 0;
+            } else {
+              e.state = 'ALERT';
+              e.alertTarget = { x: p.x, y: p.y, timer: 5.0, reason: 'lost_visual' };
+              e.telegraphTimer = 0;
+            }
+          } else {
+            e.state = 'ALERT';
+            e.alertTarget = { x: p.x, y: p.y, timer: 5.0, reason: 'lost_visual' };
+            e.telegraphTimer = 0;
+          }
         }
 
         // Corpse discovery: if a fallen corpse enters enemy's view range & LOS -> HIGH ALERT
@@ -3005,7 +3078,7 @@
           e.telegraphTimer -= dt;
           if (e.telegraphTimer <= 0) {
             e.state = 'ENGAGE';
-            e.burstLeft = e.weapon === 'm1014' ? 1 : 3;
+            e.burstLeft = isStandoffActive || e.weapon === 'm1014' || e.weapon === 'usp45' ? 1 : 3;
           }
         } else if (e.state === 'ENGAGE') {
           e.fireCooldown -= dt;
@@ -3014,10 +3087,59 @@
             this._fireEnemyWeapon(e, opaqueSegments);
             e.burstLeft--;
             if (e.burstLeft <= 0) {
-              e.fireCooldown = e.weapon === 'm1014' ? 0.95 : 0.65;
-              e.burstLeft = e.weapon === 'm1014' ? 1 : 3;
+              e.fireCooldown = isStandoffActive ? 1.05 : e.weapon === 'm1014' ? 0.95 : 0.65;
+              e.burstLeft = isStandoffActive || e.weapon === 'm1014' || e.weapon === 'usp45' ? 1 : 3;
             } else {
               e.fireCooldown = 0.14;
+            }
+          }
+        } else if (e.state === 'FLANK' && e.flankWaypoints && e.flankWaypoints.length) {
+          e.flankTimer = (e.flankTimer || 0) - dt;
+          if (e.flankTimer <= 0 || e.flankWpIdx >= e.flankWaypoints.length) {
+            e.flankWaypoints = null;
+            e.state = 'ALERT';
+            e.alertTarget = { x: p.x, y: p.y, timer: 4.0, reason: 'flank_complete' };
+          } else if (e.flankDoorPause > 0) {
+            // Brief tactical pause after opening a door so player hears the door & isn't cheaply insta-peeks
+            e.flankDoorPause = Math.max(0, e.flankDoorPause - dt);
+          } else {
+            const wp = e.flankWaypoints[e.flankWpIdx];
+            const wx = wp.x - e.x;
+            const wy = wp.y - e.y;
+            const wd = Math.hypot(wx, wy);
+
+            // Open closed unlocked interior doors along the flank route with an audible door-open cue
+            if (wp.door && !wp.door.isOpen && !wp.door.lockedStairwell && !wp.door.breachOnly && wd < 38) {
+              wp.door.isOpen = true;
+              const swingDir = wp.door.orientation === 'H' ? (e.y < wp.door.cy ? 1 : -1) : e.x < wp.door.cx ? 1 : -1;
+              wp.door.targetAngle = swingDir * (Math.PI * 0.56);
+              SC.Audio.playDoorToggle(true);
+              e.flankDoorPause = 0.42;
+              e.doorEmergeBuffer = 0.9;
+              if (this.noiseRings.length > 14) this.noiseRings.shift();
+              this.noiseRings.push({
+                x: wp.door.cx,
+                y: wp.door.cy,
+                maxRadius: 95,
+                life: 0.42,
+                maxLife: 0.42,
+                isGunshot: false,
+              });
+            } else if (wd < 16) {
+              e.flankWpIdx++;
+              if (wp.sectorId) e.sectorId = wp.sectorId;
+            } else {
+              const ang = Math.atan2(wy, wx);
+              e.angle = lerpAngle(e.angle, ang, clamp(dt * 6.5, 0, 1));
+              const step = 82 * dt;
+              e.x += (wx / wd) * step;
+              e.y += (wy / wd) * step;
+              this._collideEntityWithWorld(e, 13);
+              e.flankStepAcc = (e.flankStepAcc || 0) + step;
+              if (e.flankStepAcc >= 48) {
+                e.flankStepAcc = 0;
+                if (distToPlayer < 320) SC.Audio.playFootstep(false);
+              }
             }
           }
         } else if (e.state === 'ALERT' && e.alertTarget) {
@@ -3025,11 +3147,12 @@
           const ty = e.alertTarget.y;
           const distT = Math.hypot(tx - e.x, ty - e.y);
           const angT = Math.atan2(ty - e.y, tx - e.x);
-          e.angle = lerpAngle(e.angle, angT, clamp(dt * (5.2 + 3.5 * awareness), 0, 1));
+          const alertTurn = isStandoffActive ? 1.85 : 5.2 + 3.5 * awareness;
+          e.angle = lerpAngle(e.angle, angT, clamp(dt * alertTurn, 0, 1));
 
-          // Roamers actively advance toward threat; static guards pivot & tighten stance
-          const moveSpd = e.isRoamer ? 92 + 18 * awareness : 28 + 12 * awareness;
-          if (distT > 40) {
+          // Standoff captors stay anchored with their hostage; roamers/sweepers advance
+          const moveSpd = isStandoffActive ? 0 : e.isRoamer ? 86 + 16 * awareness : 28 + 12 * awareness;
+          if (moveSpd > 0 && distT > 40) {
             e.x += Math.cos(angT) * moveSpd * dt;
             e.y += Math.sin(angT) * moveSpd * dt;
             this._collideEntityWithWorld(e, e.heavy ? 15 : 13);
@@ -3049,27 +3172,39 @@
           const wx = wp.x - e.x;
           const wy = wp.y - e.y;
           const wd = Math.hypot(wx, wy);
+          const isSweeper = e.archetype === 'sweeper';
           if (wd < 14) {
             e.wpIndex = (e.wpIndex + 1) % e.waypoints.length;
           } else {
             const ang = Math.atan2(wy, wx);
-            e.angle = lerpAngle(e.angle, ang, clamp(dt * 4.5, 0, 1));
-            e.x += (wx / wd) * 62 * dt;
-            e.y += (wy / wd) * 62 * dt;
+            // Sweepers sweep their flashlight gently left-to-right as they patrol at a measured pace
+            const sweepOffset = isSweeper ? Math.sin(this.elapsedTime * 1.45 + e.x * 0.01) * 0.34 : 0;
+            e.angle = lerpAngle(e.angle, ang + sweepOffset, clamp(dt * (isSweeper ? 3.4 : 4.5), 0, 1));
+            const patrolSpd = isSweeper ? 54 : 62;
+            e.x += (wx / wd) * patrolSpd * dt;
+            e.y += (wy / wd) * patrolSpd * dt;
             this._collideEntityWithWorld(e, 13);
           }
         } else if (e.state === 'IDLE') {
           if (e.awareness > (e.minAwareness || 0)) {
             e.awareness = Math.max(e.minAwareness || 0, e.awareness - dt * 0.025);
           }
-          // Alerted idle guards scan faster and wider
-          const sweepSpd = 0.9 + awareness * 1.1;
-          const sweepAmp = 0.14 + awareness * 0.24;
+          // Alerted idle guards scan faster and wider (standoff captors hold steady on doorway)
+          const sweepSpd = isStandoffActive ? 0.55 : 0.9 + awareness * 1.1;
+          const sweepAmp = isStandoffActive ? 0.08 : 0.14 + awareness * 0.24;
           e.angle = lerpAngle(
             e.angle,
             e.baseAngle + Math.sin(this.elapsedTime * sweepSpd + e.x * 0.02) * sweepAmp,
-            clamp(dt * (2 + awareness * 2.5), 0, 1)
+            clamp(dt * (isStandoffActive ? 1.6 : 2 + awareness * 2.5), 0, 1)
           );
+        }
+
+        // Sync shield hostage snugly in front of standoff captor every frame
+        if (isStandoffActive && SC.Tactics) {
+          const geom = SC.Tactics.computeStandoffGeometry(e);
+          shieldCiv.x = geom.hostageX;
+          shieldCiv.y = geom.hostageY;
+          shieldCiv.angle = e.angle;
         }
       }
     }
@@ -3099,9 +3234,10 @@
         poly: SC.Lighting.computeOmniPolygon(mx, my, fr, opaqueSegments),
       });
 
+      const isStandoff = e.archetype === 'standoff' && e.holdingHostage;
       const pellets = e.weapon === 'm1014' ? 4 : 1;
-      const spread = e.weapon === 'm1014' ? 0.18 : 0.095;
-      const dmgPerPellet = e.weapon === 'm1014' ? 11 : e.weapon === 'm4a1' ? 18 : 13;
+      const spread = isStandoff ? 0.12 : e.weapon === 'm1014' ? 0.18 : 0.095;
+      const dmgPerPellet = isStandoff ? 9 : e.weapon === 'm1014' ? 11 : e.weapon === 'm4a1' ? 18 : 13;
       const enemyPen = e.weapon === 'm4a1' ? 1.15 : 0.55;
       const ballisticSegments = SC.Ballistics.collectBallisticSegments(this.level, opaqueSegments);
 
@@ -3138,15 +3274,11 @@
             break;
           } else if (seg.impact) {
             const imp = seg.impact;
-            if (imp.glassRef && imp.glassRef.intact) {
-              this._shatterGlassPane(imp.glassRef, ang, opaqueSegments);
-            } else {
-              SC.Textures.stampBulletMark(this.decals, imp.x, imp.y, ang);
-              this._spawnParticles(imp.x, imp.y, ang + Math.PI, 3, '#9ba3ab', 80, 0.18);
-              if (seg.exitImpact) {
-                SC.Textures.stampBulletMark(this.decals, seg.exitImpact.x, seg.exitImpact.y, ang);
-                this._spawnParticles(seg.exitImpact.x, seg.exitImpact.y, ang, 4, '#d2cec4', 100, 0.22);
-              }
+            SC.Textures.stampBulletMark(this.decals, imp.x, imp.y, ang);
+            this._spawnParticles(imp.x, imp.y, ang + Math.PI, 3, '#9ba3ab', 80, 0.18);
+            if (seg.exitImpact) {
+              SC.Textures.stampBulletMark(this.decals, seg.exitImpact.x, seg.exitImpact.y, ang);
+              this._spawnParticles(seg.exitImpact.x, seg.exitImpact.y, ang, 4, '#d2cec4', 100, 0.22);
             }
           }
         }
@@ -3157,11 +3289,6 @@
       if (!this.level) return;
       for (const w of this.level.walls) {
         resolveCircleRect(ent, radius, w);
-      }
-      if (this.level.glassPanes) {
-        for (const g of this.level.glassPanes) {
-          resolveCircleRect(ent, radius, g);
-        }
       }
       for (const p of this.level.props) {
         if (!p.solid) continue;
@@ -3715,7 +3842,7 @@
     /* ======================================================================
        EXACT 6-PASS RENDERING PIPELINE (PER FRAME)
        ====================================================================== */
-    _renderGameplay() {
+    _renderGameplay(dt) {
       const ctx = this.ctx;
       const wctx = this.lighting.worldCtx;
       const p = this.player;
@@ -3764,9 +3891,28 @@
       const selfHaloRadius = p.flashlightOn ? 46 : 26;
       const selfHaloPoly = SC.Lighting.computeOmniPolygon(p.x, p.y, selfHaloRadius, opaqueSegments);
 
+      // Compute live raycasted flashlight cones for deeper-floor Flashlight Patrols ("sweeper")
+      // Only include & clip cones visible through open doors / player line-of-sight (invisible behind closed doors/walls)
+      const enemyCones = [];
+      if (SC.Tactics) {
+        for (const e of this.level.enemies) {
+          if (e.alive && e.archetype === 'sweeper' && e.state !== 'STUNNED') {
+            const cone = SC.Tactics.computeSweeperCone(e, opaqueSegments);
+            if (cone && SC.Tactics.isEnemyConeVisible(origin.torsoX, origin.torsoY, cone, opaqueSegments)) {
+              enemyCones.push(cone);
+            }
+          }
+        }
+      }
+      const playerLosPoly = enemyCones.length
+        ? SC.Lighting.computeVisibilityPolygon(origin.torsoX, origin.torsoY, 760, opaqueSegments)
+        : null;
+
       const lightState = {
         bodyX: p.x,
         bodyY: p.y,
+        eyeX: origin.torsoX,
+        eyeY: origin.torsoY,
         muzzleX: origin.muzzleX,
         muzzleY: origin.muzzleY,
         aimAngle: p.angle,
@@ -3774,6 +3920,7 @@
         conePoly,
         selfHaloPoly,
         selfHaloRadius,
+        playerLosPoly,
         flashlightOn: p.flashlightOn,
         capacitorPower: p.capacitor,
         insideRoom: p.insideRoom,
@@ -3781,14 +3928,16 @@
         roomCoverProps,
         openRoomDoors,
         flashes: activeFlashes,
-        // Enemies never self-illuminate in darkness; they only reveal when hit by flash
-        enemyCones: [],
+        // Flashlight Patrol cones telegraph patrol movement in the dark ONLY through open doors / clear LOS
+        enemyCones,
         clearedSectors: [],
         spottedHostages: [],
       };
 
       // Mark hostages permanently once lit by direct flash for the first time
       SC.Lighting.markSpottedHostages(this.level.civilians, lightState);
+      // Track brief distance-scaled dim enemy persistence after leaving direct light
+      SC.Lighting.updateEnemyLightLinger(this.level.enemies, lightState, opaqueSegments, dt || 0);
 
       // Populate confirmed cleared rooms & spotted hostage soft floor lights
       lightState.clearedSectors = this.level.sectors
@@ -3805,8 +3954,8 @@
         }));
       lightState.spottedHostages = this.level.civilians.filter((c) => c.alive && c.spotted);
 
-      // Build environment mask (cleared rooms + spotted hostage glow + bounce + cone + flashes + self-halo)
-      // and strict direct-flash entity mask (cone + flashes ONLY)
+      // Build environment mask (cleared rooms + spotted hostage glow + bounce + cone + flashes + self-halo + sweeper beams)
+      // and strict direct-flash entity mask (cone + flashes + self-halo ONLY)
       this.lighting.renderMask(this.dpr, this.camera, lightState);
       this.lighting.renderDirectFlashMask(this.dpr, this.camera, lightState);
 
@@ -3888,7 +4037,7 @@
           x: e.x,
           y: e.y,
           angle: e.angle,
-          stridePhase: e.isRoamer ? this.elapsedTime * 7 : 0,
+          stridePhase: e.isRoamer || e.state === 'FLANK' ? this.elapsedTime * 7 : 0,
           weaponId: e.weapon,
           isPlayer: false,
           torsoColor: e.heavy ? '#1d2126' : e.armor > 0 ? '#2e3339' : '#232629',
@@ -3899,12 +4048,43 @@
           stunSway: e.state === 'STUNNED' ? Math.sin(this.elapsedTime * 16) * 0.45 : 0,
           telegraph: e.state === 'TELEGRAPH' ? e.telegraphTimer : 0,
           awareness: e.awareness || 0,
+          archetype: e.archetype,
+          holdingHostage: !!e.holdingHostage,
         });
         wctx.restore();
       }
       wctx.restore();
 
       this.lighting.compositeToMain(ctx, this.lighting.entityMaskCanvas);
+
+      // PASS 3A1: Brief Dim Enemy Afterglow (after leaving direct light; <=0.30s, hidden behind walls/doors, much dimmer than hostages)
+      ctx.save();
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.camera.applyTransform(ctx);
+      for (const e of this.level.enemies) {
+        const lingerAlpha = SC.Lighting.computeEnemyLingerAlpha(e);
+        if (lingerAlpha <= 0.004) continue;
+        ctx.globalAlpha = lingerAlpha;
+        drawTacticalOperator(ctx, {
+          x: e.x,
+          y: e.y,
+          angle: e.angle,
+          stridePhase: e.isRoamer || e.state === 'FLANK' ? this.elapsedTime * 7 : 0,
+          weaponId: e.weapon,
+          isPlayer: false,
+          torsoColor: e.heavy ? '#1d2126' : e.armor > 0 ? '#2e3339' : '#232629',
+          helmetColor: e.heavy ? '#16191d' : '#282c31',
+          accentColor: e.accent,
+          heavy: e.heavy,
+          hitFlash: 0,
+          stunSway: e.state === 'STUNNED' ? Math.sin(this.elapsedTime * 16) * 0.45 : 0,
+          telegraph: 0,
+          awareness: 0,
+          archetype: e.archetype,
+          holdingHostage: !!e.holdingHostage,
+        });
+      }
+      ctx.restore();
 
       // PASS 3A2: Spotted Hostages stay slightly lighted even outside direct flashlight cone
       if (lightState.spottedHostages.length) {
@@ -3925,7 +4105,6 @@
       this.camera.applyTransform(ctx);
       ctx.globalAlpha = ROOM_AMBIENT_ALPHA;
       drawWalls25D(ctx, this.level.walls);
-      drawGlassWindows(ctx, this.level.glassPanes);
       ctx.restore();
 
       wctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -3934,7 +4113,6 @@
       wctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       this.camera.applyTransform(wctx);
       drawWalls25D(wctx, this.level.walls);
-      drawGlassWindows(wctx, this.level.glassPanes);
       this.lighting.drawConeAtmosphere(wctx, lightState);
       wctx.restore();
 
@@ -4389,10 +4567,10 @@
         this._renderTitleBackdrop(dt);
       } else if (this.state === 'playing') {
         this._updatePlaying(dt);
-        this._renderGameplay();
+        this._renderGameplay(dt);
       } else if (this.state === 'transition') {
         this._updateStairwellTransition(dt);
-        this._renderGameplay();
+        this._renderGameplay(dt);
       }
 
       requestAnimationFrame((nextTs) => this._loop(nextTs));
