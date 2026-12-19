@@ -1188,8 +1188,8 @@
     const eligibleStaticSectors = sectors.filter(
       (s) =>
         s.archetype !== 'LOBBY' &&
-        s.id !== emptyRoomId &&
-        (s.archetype !== 'STAIRWELL' || floor >= 3)
+        s.archetype !== 'STAIRWELL' &&
+        s.id !== emptyRoomId
     );
 
     const enemies = [];
@@ -1237,7 +1237,7 @@
     // Place Static Hostiles honoring sector caps and Doorway Safety Cap
     const perSectorCount = new Map();
     const sectorMax = (sec) => {
-      if (sec.archetype === 'STAIRWELL') return floor >= 3 ? 1 : 0;
+      if (sec.archetype === 'STAIRWELL' || sec.archetype === 'LOBBY') return 0;
       if (sec.archetype === 'STORAGE') return 4;
       if (sec.archetype === 'OFFICE') return 3;
       if (sec.archetype === 'BREAKROOM') return 3;

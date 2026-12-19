@@ -111,11 +111,20 @@ test('Procedural Sweep Floors F1-F10 enforce 48px clearance, 100% reachability, 
       `Floor ${floor} spawn stuck in wall/prop`
     );
 
-    // Lobby always has 0 hostiles
+    // Lobby & locked Stairwell always have 0 hostiles (prevents unreachable soft-lock on Floor 3+)
     const lobby = level.sectors.find((s: any) => s.archetype === 'LOBBY');
     assert.ok(lobby);
     const lobbyHostiles = level.enemies.filter((e: any) => e.sectorId === lobby.id);
     assert.equal(lobbyHostiles.length, 0, `Floor ${floor} Lobby must have 0 hostiles`);
+
+    const stairwell = level.sectors.find((s: any) => s.archetype === 'STAIRWELL');
+    assert.ok(stairwell);
+    const stairHostiles = level.enemies.filter(
+      (e: any) =>
+        e.sectorId === stairwell.id ||
+        (e.x >= stairwell.x && e.x <= stairwell.x + stairwell.w && e.y >= stairwell.y && e.y <= stairwell.y + stairwell.h)
+    );
+    assert.equal(stairHostiles.length, 0, `Floor ${floor} locked Stairwell must have 0 hostiles`);
 
     // Empty Room Rule: at least 1 non-lobby closed room sector has 0 hostiles
     const closedNonLobby = level.sectors.filter(
@@ -892,3 +901,21 @@ test('Kill Cam 3-phase evaluator pans from killer to player along fatal shot and
   assert.equal(fDone.done, true, 'Kill Cam finishes cleanly at duration');
 });
 
+test('Room hostile clearing tracks physical enemy movement across sectors without ghost counts', () => {
+  const secA = { id: 'S-A', x: 0, y: 0, w: 200, h: 200 };
+  const secB = { id: 'S-B', x: 200, y: 0, w: 200, h: 200 };
+  const sectors = [secA, secB];
+
+  // Enemy spawned in S-A but physically walked into S-B while sectorId hasn't caught up yet
+  const flanker = { id: 'e1', alive: true, sectorId: 'S-A', x: 260, y: 100 };
+  assert.equal(
+    SC.Lighting.isSectorClearOfHostiles(secA, [flanker], sectors),
+    true,
+    'Origin room S-A is clear once the enemy physically leaves into S-B'
+  );
+  assert.equal(
+    SC.Lighting.isSectorClearOfHostiles(secB, [flanker], sectors),
+    false,
+    'Destination room S-B is NOT clear while the enemy physically stands inside it'
+  );
+});

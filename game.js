@@ -2343,9 +2343,13 @@
         const d = inter.target;
         if (d.lockedStairwell && !this.level.stairwellUnlocked) {
           const rem = this.level.enemies.filter((e) => e.alive).length;
-          SC.Audio.playDryFire();
-          this._showToast(`FLOOR NOT CLEAR: ${rem} HOSTILES REMAINING`, 'danger');
-          return;
+          if (rem === 0) {
+            this._checkSweepSectorAndFloorClear(null, null, null);
+          } else {
+            SC.Audio.playDryFire();
+            this._showToast(`FLOOR NOT CLEAR: ${rem} ${rem === 1 ? 'HOSTILE' : 'HOSTILES'} REMAINING`, 'danger');
+            return;
+          }
         }
         if (d.breachOnly && !d.breached && !isBreach) {
           SC.Audio.playDryFire();
@@ -2826,7 +2830,7 @@
         if (atPos) candidates.add(atPos);
       }
       for (const sec of candidates) {
-        if (!sec.cleared && SC.Lighting.isSectorClearOfHostiles(sec, this.level.enemies)) {
+        if (!sec.cleared && SC.Lighting.isSectorClearOfHostiles(sec, this.level.enemies, this.level.sectors)) {
           sec.cleared = true;
           if (sec.clearLightAlpha == null) sec.clearLightAlpha = 0;
         }
@@ -2846,15 +2850,26 @@
       }
 
       for (const sec of candidates) {
-        if (sec && !sec.cleared && SC.Lighting.isSectorClearOfHostiles(sec, this.level.enemies)) {
+        if (
+          sec &&
+          !sec.cleared &&
+          sec.archetype !== 'LOBBY' &&
+          sec.archetype !== 'STAIRWELL' &&
+          SC.Lighting.isSectorClearOfHostiles(sec, this.level.enemies, this.level.sectors)
+        ) {
           sec.cleared = true;
           if (sec.clearLightAlpha == null) sec.clearLightAlpha = 0;
-          const secBonus = Math.round(10 * this.level.difficulty.scMult);
-          this.sweepRun.sectorsCleared++;
-          this.sweepRun.creditsEarned += secBonus;
-          this.save.credits += secBonus;
-          this.save.sweepStats.totalSectors++;
-          this._showToast(`SECTOR CLEAR: ${sec.id} (+${secBonus} SC)`, 'success');
+          if (!sec.clearRewarded) {
+            sec.clearRewarded = true;
+            const secBonus = Math.round(10 * this.level.difficulty.scMult);
+            this.sweepRun.sectorsCleared++;
+            this.sweepRun.creditsEarned += secBonus;
+            this.save.credits += secBonus;
+            this.save.sweepStats.totalSectors++;
+            this._showToast(`SECTOR CLEAR: ${sec.id} (+${secBonus} SC)`, 'success');
+          } else {
+            this._showToast(`SECTOR RE-CLEARED: ${sec.id}`, 'success');
+          }
         }
       }
 
@@ -3235,6 +3250,18 @@
             e.baseAngle + Math.sin(this.elapsedTime * sweepSpd + e.x * 0.02) * sweepAmp,
             clamp(dt * (isStandoffActive ? 1.6 : 2 + awareness * 2.5), 0, 1)
           );
+        }
+
+        // Keep living enemy's sectorId synced to actual physical sector so moving hostiles never miscalculate room counts
+        const curEnemySec = SC.Lighting.findSectorAtPoint(e.x, e.y, this.level.sectors);
+        if (curEnemySec) {
+          if (e.sectorId !== curEnemySec.id) {
+            e.sectorId = curEnemySec.id;
+          }
+          // If a living hostile (e.g., Flanker/Roamer) enters a previously cleared room, it is no longer clear
+          if (curEnemySec.cleared && curEnemySec.archetype !== 'LOBBY' && curEnemySec.archetype !== 'STAIRWELL') {
+            curEnemySec.cleared = false;
+          }
         }
 
         // Sync shield hostage snugly in front of standoff captor every frame
@@ -4223,7 +4250,7 @@
         p.insideRoom &&
         !p.insideRoom.cleared &&
         p.insideRoom.archetype !== 'LOBBY' &&
-        SC.Lighting.isSectorClearOfHostiles(p.insideRoom, this.level.enemies)
+        SC.Lighting.isSectorClearOfHostiles(p.insideRoom, this.level.enemies, this.level.sectors)
       ) {
         p.insideRoom.visitTimer = (p.insideRoom.visitTimer || 0) + dt;
         if (p.insideRoom.visitTimer >= 0.25) {

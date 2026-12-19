@@ -652,23 +652,27 @@
   }
 
   /**
-   * Pure check: returns true iff a sector has zero living hostiles assigned to it
-   * AND zero living hostiles physically standing inside its bounds.
+   * Pure check: returns true iff a sector has zero living hostiles physically standing
+   * inside its bounds (and no living hostiles assigned to it that aren't physically inside another sector).
    */
-  function isSectorClearOfHostiles(sector, enemies) {
+  function isSectorClearOfHostiles(sector, enemies, sectors) {
     if (!sector) return false;
     if (!enemies || !enemies.length) return true;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (!e || !e.alive) continue;
-      if (e.sectorId === sector.id) return false;
-      if (
+      const insideThis =
         e.x >= sector.x &&
         e.x <= sector.x + sector.w &&
         e.y >= sector.y &&
-        e.y <= sector.y + sector.h
-      ) {
-        return false;
+        e.y <= sector.y + sector.h;
+      if (insideThis) return false;
+      if (e.sectorId === sector.id) {
+        // If enemy physically walked into another sector, don't count them as still occupying this old sector
+        const actualSec = sectors ? findSectorAtPoint(e.x, e.y, sectors) : null;
+        if (!actualSec || actualSec.id === sector.id) {
+          return false;
+        }
       }
     }
     return true;
