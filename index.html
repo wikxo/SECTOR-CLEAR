@@ -99,6 +99,10 @@
           <span>SWEEP MODE</span>
           <span class="btn-hint">PROCEDURAL MULTI-STORY</span>
         </button>
+        <button id="btn-title-daily" class="btn" type="button">
+          <span>DAILY TOWER</span>
+          <span id="btn-title-daily-hint" class="btn-hint">5-FLOOR SEEDED CHALLENGE</span>
+        </button>
         <button id="btn-title-speedrun" class="btn" type="button">
           <span>SPEEDRUN MODE</span>
           <span class="btn-hint">FIXED KILLHOUSE · GHOST</span>
@@ -175,6 +179,57 @@
       <div class="panel-actions">
         <button id="btn-sr-back" class="btn btn-ghost" type="button">BACK</button>
         <button id="btn-sr-start" class="btn btn-primary" type="button">START RUN</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Daily Tower Briefing Overlay -->
+  <section id="screen-daily" class="overlay overlay-scrim hidden" aria-label="Daily Tower">
+    <div class="panel daily-panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">DAILY TOWER</h2>
+          <span id="daily-meta-line" class="panel-meta tabular">5-STORY FIXED SEED · SAME BUILDING ALL DAY</span>
+        </div>
+        <div id="daily-seed-display" class="wb-credits tabular">SEED ------</div>
+      </div>
+
+      <div class="speedrun-summary tabular">
+        <div class="metric-cell">
+          <div class="metric-label">TODAY&apos;S PROGRESS</div>
+          <div id="daily-best-floors" class="metric-value">0 / 5 FLOORS</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-label">BEST TIME / GRADE</div>
+          <div id="daily-best-time" class="metric-value">--:-- · --</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-label">SUMMIT BONUS</div>
+          <div id="daily-bonus-state" class="metric-value" style="font-size: 14px; color: #c9a24b">+150 SC FIRST CLEAR</div>
+        </div>
+      </div>
+
+      <div class="wb-section-label">5-STORY ARCHITECTURAL MANIFEST</div>
+      <table class="leaderboard-table tabular daily-manifest-table">
+        <thead>
+          <tr>
+            <th>FLOOR</th>
+            <th>LAYOUT</th>
+            <th>THREAT</th>
+            <th>MODIFIER</th>
+            <th>INTEL</th>
+          </tr>
+        </thead>
+        <tbody id="daily-manifest-body"></tbody>
+      </table>
+
+      <div class="daily-footer-row">
+        <span id="daily-attempts-line" class="panel-meta tabular">0 ATTEMPTS TODAY · LOADOUT FROM WORKBENCH</span>
+        <div class="panel-actions">
+          <button id="btn-daily-back" class="btn btn-ghost" type="button">BACK</button>
+          <button id="btn-daily-wb" class="btn" type="button">WORKBENCH</button>
+          <button id="btn-daily-start" class="btn btn-primary" type="button">START DAILY TOWER</button>
+        </div>
       </div>
     </div>
   </section>
@@ -376,21 +431,60 @@
     </div>
   </section>
 
-  <!-- End / Extraction / Debrief Modal -->
+  <!-- End / Extraction / Debrief Modal with Tactical After-Action Blueprint -->
   <section id="screen-debrief" class="overlay overlay-scrim hidden" aria-label="Operation Debrief">
-    <div class="panel debrief-panel">
+    <div class="panel debrief-panel debrief-panel-wide">
       <div class="panel-header">
         <div>
           <h2 id="debrief-title" class="panel-title">SECTOR CLEAR</h2>
           <span id="debrief-subtitle" class="panel-meta">OPERATION COMPLETE</span>
         </div>
-        <div id="debrief-badge" class="wb-credits tabular"></div>
+        <div class="debrief-header-right tabular">
+          <span id="debrief-rating" class="debrief-rating">GRADE A · SHARP</span>
+          <span aria-hidden="true" class="debrief-sep">·</span>
+          <span id="debrief-badge" class="wb-credits"></span>
+        </div>
       </div>
 
-      <div id="debrief-metrics" class="debrief-grid tabular"></div>
-      <div id="debrief-splits" class="debrief-splits tabular hidden"></div>
+      <div class="debrief-body">
+        <!-- Left Focal Anchor: Interactive Tactical After-Action Blueprint -->
+        <div class="debrief-blueprint-col">
+          <div class="aar-toolbar">
+            <div id="debrief-floor-tabs" class="seg-group" role="group" aria-label="After-Action Floor Selector"></div>
+            <div class="seg-group" role="group" aria-label="Blueprint Layers">
+              <button id="btn-aar-path" class="seg-btn active" type="button">PATH</button>
+              <button id="btn-aar-shots" class="seg-btn active" type="button">SHOTS</button>
+              <button id="btn-aar-events" class="seg-btn active" type="button">EVENTS</button>
+            </div>
+          </div>
 
-      <div class="panel-actions">
+          <div class="aar-canvas-frame">
+            <canvas id="debrief-blueprint-canvas" width="600" height="390" data-testid="debrief-blueprint-canvas" aria-label="Tactical after-action floor blueprint"></canvas>
+          </div>
+
+          <div class="aar-scrubber-bar">
+            <button id="btn-aar-play" class="btn btn-compact" type="button" aria-label="Replay Tactical Path">REPLAY</button>
+            <input id="aar-timeline-slider" type="range" min="0" max="1000" step="1" value="1000" aria-label="After-Action Timeline Scrubber" />
+            <span id="aar-time-readout" class="aar-time-readout tabular">0.0s / 0.0s</span>
+          </div>
+
+          <div class="aar-legend">
+            <span class="aar-legend-item"><span class="aar-swatch aar-swatch-path" aria-hidden="true"></span>ROUTE</span>
+            <span class="aar-legend-item"><span class="aar-swatch aar-swatch-breach" aria-hidden="true"></span>BREACH</span>
+            <span class="aar-legend-item"><span class="aar-swatch aar-swatch-kill" aria-hidden="true"></span>KILL</span>
+            <span class="aar-legend-item"><span class="aar-swatch aar-swatch-hs" aria-hidden="true"></span>HEADSHOT</span>
+            <span class="aar-legend-item"><span class="aar-swatch aar-swatch-kia" aria-hidden="true"></span>KIA / FATAL</span>
+          </div>
+        </div>
+
+        <!-- Right Rail: Quantitative Operation Telemetry & Floor Breakdown -->
+        <div class="debrief-stats-col">
+          <div id="debrief-metrics" class="debrief-grid tabular"></div>
+          <div id="debrief-splits" class="debrief-splits tabular hidden"></div>
+        </div>
+      </div>
+
+      <div class="panel-actions debrief-actions">
         <button id="btn-debrief-menu" class="btn btn-ghost" type="button">MAIN MENU</button>
         <button id="btn-debrief-wb" class="btn" type="button">WORKBENCH</button>
         <button id="btn-debrief-retry" class="btn btn-primary" type="button" data-start="true">RETRY</button>
@@ -454,6 +548,7 @@
   <script src="./armory.js"></script>
   <script src="./lighting.js"></script>
   <script src="./levels.js"></script>
+  <script src="./aar.js"></script>
   <script src="./game.js"></script>
 </body>
 </html>

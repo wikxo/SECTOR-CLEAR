@@ -379,6 +379,10 @@
         totalHostiles: 0,
         totalCleanBreaches: 0,
       },
+      daily: {
+        records: {},
+        lastDateKey: null,
+      },
     };
   }
 
@@ -439,6 +443,13 @@
     };
 
     out.sweepStats = Object.assign({}, def.sweepStats, raw.sweepStats || {});
+    out.daily = {
+      records:
+        raw.daily && raw.daily.records && typeof raw.daily.records === 'object'
+          ? Object.assign({}, raw.daily.records)
+          : {},
+      lastDateKey: raw.daily && typeof raw.daily.lastDateKey === 'string' ? raw.daily.lastDateKey : null,
+    };
     return out;
   }
 

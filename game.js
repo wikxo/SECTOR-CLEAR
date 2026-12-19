@@ -919,6 +919,15 @@
       this.incomingHitHistory = SC.KillCam ? SC.KillCam.createHitHistory() : [];
       this.killCam = null;
 
+      // Tactical After-Action Blueprint & Daily Tower state
+      this.aarFloors = [];
+      this.aarActiveFloor = null;
+      this.aarFloorElapsed = 0;
+      this.aarSelectedIdx = 0;
+      this.aarLayers = { path: true, shots: true, events: true };
+      this.aarReplay = { playing: false, t: 1.0 };
+      this.dailyManifest = null;
+
       // Title backdrop mini-scene
       this.titleScene = null;
       this.titleTime = 0;
@@ -951,6 +960,8 @@
         const m = params.get('mode');
         if (m === 'speedrun') {
           this.startSpeedrun('standard');
+        } else if (m === 'daily') {
+          this.startDailyTower();
         } else {
           this.startSweep();
         }
@@ -984,6 +995,7 @@
 
         screenTitle: document.getElementById('screen-title'),
         screenSpeedrun: document.getElementById('screen-speedrun'),
+        screenDaily: document.getElementById('screen-daily'),
         screenWorkbench: document.getElementById('screen-workbench'),
         screenSettings: document.getElementById('screen-settings'),
         screenPause: document.getElementById('screen-pause'),
@@ -996,6 +1008,7 @@
         btnKillCamSkip: document.getElementById('btn-killcam-skip'),
 
         titleCareerLine: document.getElementById('title-career-line'),
+        btnTitleDailyHint: document.getElementById('btn-title-daily-hint'),
 
         // Speedrun submenu
         btnDivStandard: document.getElementById('btn-div-standard'),
@@ -1004,6 +1017,15 @@
         srPbTime: document.getElementById('sr-pb-time'),
         srLoadoutName: document.getElementById('sr-loadout-name'),
         srLeaderboardBody: document.getElementById('sr-leaderboard-body'),
+
+        // Daily Tower submenu
+        dailyMetaLine: document.getElementById('daily-meta-line'),
+        dailySeedDisplay: document.getElementById('daily-seed-display'),
+        dailyBestFloors: document.getElementById('daily-best-floors'),
+        dailyBestTime: document.getElementById('daily-best-time'),
+        dailyBonusState: document.getElementById('daily-bonus-state'),
+        dailyManifestBody: document.getElementById('daily-manifest-body'),
+        dailyAttemptsLine: document.getElementById('daily-attempts-line'),
 
         // Workbench
         wbCreditsDisplay: document.getElementById('wb-credits-display'),
@@ -1024,13 +1046,22 @@
         transPreviewLine: document.getElementById('trans-preview-line'),
         transSkipHint: document.getElementById('trans-skip-hint'),
 
-        // Pause & Debrief
+        // Pause & Debrief + Tactical After-Action Blueprint
         btnPauseRestart: document.getElementById('btn-pause-restart'),
         debriefTitle: document.getElementById('debrief-title'),
         debriefSubtitle: document.getElementById('debrief-subtitle'),
+        debriefRating: document.getElementById('debrief-rating'),
         debriefBadge: document.getElementById('debrief-badge'),
         debriefMetrics: document.getElementById('debrief-metrics'),
         debriefSplits: document.getElementById('debrief-splits'),
+        debriefFloorTabs: document.getElementById('debrief-floor-tabs'),
+        debriefBlueprintCanvas: document.getElementById('debrief-blueprint-canvas'),
+        btnAarPath: document.getElementById('btn-aar-path'),
+        btnAarShots: document.getElementById('btn-aar-shots'),
+        btnAarEvents: document.getElementById('btn-aar-events'),
+        btnAarPlay: document.getElementById('btn-aar-play'),
+        aarTimelineSlider: document.getElementById('aar-timeline-slider'),
+        aarTimeReadout: document.getElementById('aar-time-readout'),
         btnDebriefMenu: document.getElementById('btn-debrief-menu'),
         btnDebriefWb: document.getElementById('btn-debrief-wb'),
         btnDebriefRetry: document.getElementById('btn-debrief-retry'),
@@ -1115,11 +1146,14 @@
       this.dom.screenPause.classList.add('hidden');
       this.dom.screenDebrief.classList.add('hidden');
       this.dom.screenSpeedrun.classList.toggle('hidden', name !== 'speedrun');
+      if (this.dom.screenDaily) this.dom.screenDaily.classList.toggle('hidden', name !== 'daily');
       this.dom.screenWorkbench.classList.toggle('hidden', name !== 'workbench');
       this.dom.screenSettings.classList.toggle('hidden', name !== 'settings');
 
       if (name === 'speedrun') {
         this._renderSpeedrunMenu();
+      } else if (name === 'daily') {
+        this._renderDailyMenu();
       } else if (name === 'workbench') {
         this.workbenchReturnTo = returnTo || 'title';
         this.wbSelectedWeapon = this.save.equippedWeapon || 'mp9s';
@@ -1136,6 +1170,7 @@
       this.activeModal = null;
       delete document.body.dataset.modal;
       this.dom.screenSpeedrun.classList.add('hidden');
+      if (this.dom.screenDaily) this.dom.screenDaily.classList.add('hidden');
       this.dom.screenWorkbench.classList.add('hidden');
       this.dom.screenSettings.classList.add('hidden');
 
@@ -1144,6 +1179,9 @@
         this._setState('playing');
       } else if (closed === 'workbench' && this.workbenchReturnTo === 'gameover') {
         this._setState('gameover');
+        this._renderDebriefBlueprint();
+      } else if (closed === 'workbench' && this.workbenchReturnTo === 'daily') {
+        this._openModal('daily', 'title');
       } else if (closed === 'settings' && this.settingsReturnTo === 'paused') {
         this._setState('paused');
       } else {
@@ -1153,10 +1191,24 @@
 
     _updateTitleCareerLine() {
       const wName = (SC.Armory.WEAPONS[this.save.equippedWeapon] || SC.Armory.WEAPONS.mp9s).name;
+      const todayKey = SC.Daily ? SC.Daily.getDateKey() : null;
+      const dailyRec =
+        todayKey && this.save.daily && this.save.daily.records ? this.save.daily.records[todayKey] : null;
+      if (this.dom.btnTitleDailyHint && SC.Daily && todayKey) {
+        const info = SC.Daily.getDailyCodename(todayKey);
+        if (dailyRec && dailyRec.completed) {
+          this.dom.btnTitleDailyHint.textContent = `${info.codename} · CLEARED (${dailyRec.bestRating || 'A'})`;
+        } else {
+          this.dom.btnTitleDailyHint.textContent = `${info.codename} · 5 FLOORS`;
+        }
+      }
+      const dailySummary = dailyRec && dailyRec.completed ? `DAILY: CLEARED` : `DAILY: ${dailyRec ? dailyRec.bestFloors : 0}/5`;
       this.dom.titleCareerLine.innerHTML =
         `<span>CREDITS: ${this.save.credits} SC</span>` +
         `<span aria-hidden="true">·</span>` +
         `<span>BEST FLOOR: F${this.save.sweepStats.bestStory || 0}</span>` +
+        `<span aria-hidden="true">·</span>` +
+        `<span>${dailySummary}</span>` +
         `<span aria-hidden="true">·</span>` +
         `<span>EQUIPPED: ${wName}</span>`;
     }
@@ -1189,6 +1241,13 @@
         SC.Audio.playUiClick(true);
         this.startSweep();
       });
+      const btnTitleDaily = document.getElementById('btn-title-daily');
+      if (btnTitleDaily) {
+        btnTitleDaily.addEventListener('click', () => {
+          SC.Audio.playUiClick(false);
+          this._openModal('daily', 'title');
+        });
+      }
       document.getElementById('btn-title-speedrun').addEventListener('click', () => {
         SC.Audio.playUiClick(false);
         this._openModal('speedrun', 'title');
@@ -1201,6 +1260,31 @@
         SC.Audio.playUiClick(false);
         this._openModal('settings', 'title');
       });
+
+      // Daily Tower Sub-Menu
+      const btnDailyBack = document.getElementById('btn-daily-back');
+      if (btnDailyBack) {
+        btnDailyBack.addEventListener('click', () => {
+          SC.Audio.playUiClick(false);
+          this._closeModal();
+        });
+      }
+      const btnDailyWb = document.getElementById('btn-daily-wb');
+      if (btnDailyWb) {
+        btnDailyWb.addEventListener('click', () => {
+          SC.Audio.playUiClick(false);
+          this._openModal('workbench', 'daily');
+        });
+      }
+      const btnDailyStart = document.getElementById('btn-daily-start');
+      if (btnDailyStart) {
+        btnDailyStart.addEventListener('click', (e) => {
+          e.currentTarget.blur();
+          SC.Audio.playUiClick(true);
+          this._closeModal();
+          this.startDailyTower();
+        });
+      }
 
       // Speedrun Sub-Menu
       this.dom.btnDivStandard.addEventListener('click', () => {
@@ -1329,24 +1413,66 @@
         }
       });
 
-      // Debrief Modal buttons
+      // Debrief Modal & Tactical After-Action Blueprint buttons
       document.getElementById('btn-debrief-menu').addEventListener('click', () => {
         SC.Audio.playUiClick(false);
+        this.aarReplay.playing = false;
         this._setState('title');
       });
       this.dom.btnDebriefWb.addEventListener('click', () => {
         SC.Audio.playUiClick(false);
+        this.aarReplay.playing = false;
         this._openModal('workbench', 'gameover');
       });
       document.getElementById('btn-debrief-retry').addEventListener('click', (e) => {
         e.currentTarget.blur();
         SC.Audio.playUiClick(true);
+        this.aarReplay.playing = false;
         if (this.mode === 'speedrun') {
           this.startSpeedrun(this.speedrunDivision);
         } else if (this.mode === 'sweep') {
-          this.startSweep();
+          if (this.sweepRun && this.sweepRun.isDaily) {
+            this.startDailyTower(this.sweepRun.dailyDateKey);
+          } else {
+            this.startSweep();
+          }
         }
       });
+
+      const bindAarToggle = (btn, key) => {
+        if (!btn) return;
+        btn.addEventListener('click', () => {
+          SC.Audio.playUiClick(false);
+          this.aarLayers[key] = !this.aarLayers[key];
+          btn.classList.toggle('active', this.aarLayers[key]);
+          this._renderDebriefBlueprint();
+        });
+      };
+      bindAarToggle(this.dom.btnAarPath, 'path');
+      bindAarToggle(this.dom.btnAarShots, 'shots');
+      bindAarToggle(this.dom.btnAarEvents, 'events');
+
+      if (this.dom.btnAarPlay) {
+        this.dom.btnAarPlay.addEventListener('click', () => {
+          SC.Audio.playUiClick(false);
+          if (this.aarReplay.playing) {
+            this.aarReplay.playing = false;
+          } else {
+            if (this.aarReplay.t >= 0.99) this.aarReplay.t = 0;
+            this.aarReplay.playing = true;
+          }
+          this._syncAarPlayButton();
+          this._renderDebriefBlueprint();
+        });
+      }
+      if (this.dom.aarTimelineSlider) {
+        this.dom.aarTimelineSlider.addEventListener('input', () => {
+          this.aarReplay.playing = false;
+          this.aarReplay.t = clamp(Number(this.dom.aarTimelineSlider.value) / 1000, 0, 1);
+          this._syncAarPlayButton();
+          this._renderDebriefBlueprint();
+        });
+      }
 
       // Transition card click-to-skip after 0.6s
       this.dom.screenTransition.addEventListener('click', () => {
@@ -1614,6 +1740,61 @@
           tbody.appendChild(tr);
         });
       }
+    }
+
+    _renderDailyMenu() {
+      if (!SC.Daily || !this.dom.screenDaily) return;
+      const dateKey = SC.Daily.getDateKey();
+      if (!this.dailyManifest || this.dailyManifest.dateKey !== dateKey) {
+        this.dailyManifest = SC.Daily.buildDailyTowerManifest(dateKey, SC.Daily.TOWER_FLOORS);
+      }
+      const m = this.dailyManifest;
+      const rec = this.save.daily && this.save.daily.records ? this.save.daily.records[dateKey] : null;
+      const wName = (SC.Armory.WEAPONS[this.save.equippedWeapon] || SC.Armory.WEAPONS.mp9s).name;
+
+      this.dom.dailyMetaLine.textContent = `${m.dateKey} · ${m.codename} · 5-STORY FIXED SEED`;
+      this.dom.dailySeedDisplay.textContent = `SEED ${m.seedCode}`;
+
+      const bestFloors = rec ? rec.bestFloors : 0;
+      const completed = !!(rec && rec.completed);
+      this.dom.dailyBestFloors.textContent = completed ? `5 / 5 CLEARED` : `${bestFloors} / 5 FLOORS`;
+      this.dom.dailyBestFloors.style.color = completed ? '#6ba85a' : '#e5e7eb';
+
+      if (rec && rec.bestTime != null) {
+        const mins = Math.floor(rec.bestTime / 60);
+        const secs = (rec.bestTime % 60).toFixed(1).padStart(4, '0');
+        const tStr = mins > 0 ? `${mins}:${secs}` : `${rec.bestTime.toFixed(1)}s`;
+        this.dom.dailyBestTime.textContent = `${tStr} · GRADE ${rec.bestRating || 'B'}`;
+      } else {
+        this.dom.dailyBestTime.textContent = '--:-- · --';
+      }
+
+      if (completed) {
+        this.dom.dailyBonusState.textContent = 'CLAIMED (+60 SC REPEAT)';
+        this.dom.dailyBonusState.style.color = '#8a9a6b';
+      } else {
+        this.dom.dailyBonusState.textContent = '+150 SC FIRST CLEAR';
+        this.dom.dailyBonusState.style.color = '#c9a24b';
+      }
+
+      const tbody = this.dom.dailyManifestBody;
+      tbody.innerHTML = '';
+      for (const fl of m.floors) {
+        const tr = document.createElement('tr');
+        const specStr = fl.specialists.length ? fl.specialists.join(' · ') : 'STANDARD';
+        const modStr = fl.modifier || 'NONE';
+        tr.innerHTML =
+          `<td style="font-weight:700;color:#edf2e4">F${fl.floorNumber}</td>` +
+          `<td>${fl.layoutName}</td>` +
+          `<td style="color:${fl.color};font-weight:700">${fl.tier}</td>` +
+          `<td style="color:${fl.modifier ? '#c9a24b' : '#646e78'}">${modStr}</td>` +
+          `<td style="color:#939ca6">${fl.enemyCount} HOSTILES · ${specStr}</td>`;
+        tbody.appendChild(tr);
+      }
+
+      const attempts = rec ? rec.attempts : 0;
+      this.dom.dailyAttemptsLine.textContent =
+        `${attempts} ${attempts === 1 ? 'ATTEMPT' : 'ATTEMPTS'} TODAY · EQUIPPED: ${wName}`;
     }
 
     _getWorkbenchComputedStats(previewOverride) {
@@ -2128,9 +2309,13 @@
       this.srGhostRecord = [];
       this.srGhostSampleAcc = 0;
 
+      this._resetAarRun();
+      this._beginAarFloor(this.level, { mode: 'speedrun', floorNumber: 1 });
+
       this.activeModal = null;
       delete document.body.dataset.modal;
       this.dom.screenSpeedrun.classList.add('hidden');
+      if (this.dom.screenDaily) this.dom.screenDaily.classList.add('hidden');
       this.dom.screenWorkbench.classList.add('hidden');
       this.dom.screenSettings.classList.add('hidden');
       this.dom.hudBottomRight.classList.toggle('hidden', this.save.settings.hudMode === 'diegetic');
@@ -2151,30 +2336,123 @@
       );
 
       this.sweepRun = {
+        isDaily: false,
+        dailyDateKey: null,
+        dailyCodename: null,
+        dailySeedCode: null,
+        dailyTotalFloors: null,
         floorNumber: 1,
         storiesCleared: 0,
         sectorsCleared: 0,
         hostilesNeutralized: 0,
         cleanBreaches: 0,
         headshots: 0,
+        shotsFired: 0,
+        shotsHit: 0,
+        totalTime: 0,
         civHitsRun: 0,
         civHitsFloor: 0,
         creditsEarned: 0,
         creditsFined: 0,
       };
 
+      this._resetAarRun();
       this._loadSweepFloor(1, 100, null);
       this.activeModal = null;
       delete document.body.dataset.modal;
       this.dom.screenSpeedrun.classList.add('hidden');
+      if (this.dom.screenDaily) this.dom.screenDaily.classList.add('hidden');
       this.dom.screenWorkbench.classList.add('hidden');
       this.dom.screenSettings.classList.add('hidden');
       this.dom.hudBottomRight.classList.toggle('hidden', this.save.settings.hudMode === 'diegetic');
       this._setState('playing');
     }
 
+    startDailyTower(dateKeyOverride) {
+      if (!SC.Daily) {
+        this.startSweep();
+        return;
+      }
+      this.mode = 'sweep';
+      const wId = this.save.equippedWeapon;
+      this.weaponStats = SC.Armory.computeWeaponStats(
+        wId,
+        this.save.weaponLoadouts[wId],
+        this.save.weaponUpgrades[wId],
+        this.save.settings,
+        { standardIssue: false }
+      );
+
+      const dateKey = SC.Daily.getDateKey(dateKeyOverride);
+      const info = SC.Daily.getDailyCodename(dateKey);
+
+      this.sweepRun = {
+        isDaily: true,
+        dailyDateKey: dateKey,
+        dailyCodename: info.codename,
+        dailySeedCode: info.seedCode,
+        dailyTotalFloors: SC.Daily.TOWER_FLOORS,
+        floorNumber: 1,
+        storiesCleared: 0,
+        sectorsCleared: 0,
+        hostilesNeutralized: 0,
+        cleanBreaches: 0,
+        headshots: 0,
+        shotsFired: 0,
+        shotsHit: 0,
+        totalTime: 0,
+        civHitsRun: 0,
+        civHitsFloor: 0,
+        creditsEarned: 0,
+        creditsFined: 0,
+      };
+
+      this._resetAarRun();
+      this._loadSweepFloor(1, 100, null);
+      this.activeModal = null;
+      delete document.body.dataset.modal;
+      this.dom.screenSpeedrun.classList.add('hidden');
+      if (this.dom.screenDaily) this.dom.screenDaily.classList.add('hidden');
+      this.dom.screenWorkbench.classList.add('hidden');
+      this.dom.screenSettings.classList.add('hidden');
+      this.dom.hudBottomRight.classList.toggle('hidden', this.save.settings.hudMode === 'diegetic');
+      this._setState('playing');
+    }
+
+    _resetAarRun() {
+      this.aarFloors = [];
+      this.aarActiveFloor = null;
+      this.aarFloorElapsed = 0;
+      this.aarSelectedIdx = 0;
+      this.aarReplay = { playing: false, t: 1.0 };
+    }
+
+    _beginAarFloor(level, meta) {
+      if (!SC.AAR || !level) return;
+      const rec = SC.AAR.createFloorRecord(level, meta || {});
+      this.aarFloors.push(rec);
+      this.aarActiveFloor = rec;
+      this.aarFloorElapsed = 0;
+      if (this.player) {
+        SC.AAR.samplePathPoint(rec, this.player.x, this.player.y, 0, true);
+      }
+    }
+
+    _finalizeActiveAarFloor(isKia) {
+      if (!SC.AAR || !this.aarActiveFloor) return;
+      SC.AAR.finalizeFloorRecord(this.aarActiveFloor, this.level, {
+        duration: this.mode === 'speedrun' ? this.srTimer : this.aarFloorElapsed,
+        playerX: this.player ? this.player.x : null,
+        playerY: this.player ? this.player.y : null,
+        kia: !!isKia,
+      });
+    }
+
     _loadSweepFloor(floorNum, carryHp, carryAmmo) {
-      this.level = SC.Levels.buildSweepFloor(floorNum);
+      const isDaily = !!(this.sweepRun && this.sweepRun.isDaily && SC.Daily);
+      this.level = isDaily
+        ? SC.Daily.buildDailyFloor(this.sweepRun.dailyDateKey, floorNum)
+        : SC.Levels.buildSweepFloor(floorNum);
       this.sweepRun.floorNumber = floorNum;
       this.sweepRun.civHitsFloor = 0;
       this._initPlayerForLevel(carryHp != null ? carryHp : 100, carryAmmo);
@@ -2188,8 +2466,15 @@
       this.incomingHitHistory = SC.KillCam ? SC.KillCam.createHitHistory() : [];
       this.killCam = null;
       this.camera.zoom = 1.0;
+      this._beginAarFloor(this.level, {
+        mode: 'sweep',
+        floorNumber: floorNum,
+        isDaily,
+        dailyDateKey: isDaily ? this.sweepRun.dailyDateKey : null,
+      });
       const modStr = this.level.modifier ? ` · ${this.level.modifier}` : '';
-      this._showToast(`FLOOR ${pad2(floorNum)} · ${this.level.layoutName}${modStr}`, 'normal');
+      const prefix = isDaily ? `DAILY F${pad2(floorNum)}/${pad2(this.sweepRun.dailyTotalFloors)}` : `FLOOR ${pad2(floorNum)}`;
+      this._showToast(`${prefix} · ${this.level.layoutName}${modStr}`, 'normal');
     }
 
     _initPlayerForLevel(hp, carryAmmo) {
@@ -2399,6 +2684,14 @@
       door.targetAngle = swingSign * (Math.PI * 0.72);
       SC.Audio.playDoorBreach();
       this.camera.shakeTrauma = Math.min(1, this.camera.shakeTrauma + 0.42);
+      if (SC.AAR && this.aarActiveFloor) {
+        SC.AAR.recordEvent(this.aarActiveFloor, {
+          type: 'breach',
+          x: door.cx,
+          y: door.cy,
+          t: this.mode === 'speedrun' ? this.srTimer : this.aarFloorElapsed,
+        });
+      }
 
       const breachDir = Math.atan2(door.cy - this.player.y, door.cx - this.player.x);
       SC.Textures.stampWoodSplinters(this.decals, door.cx, door.cy, breachDir, 12);
@@ -2610,6 +2903,8 @@
       let anyHit = false;
       let playedPenSound = false;
       this.srShotsFired++;
+      if (this.sweepRun) this.sweepRun.shotsFired = (this.sweepRun.shotsFired || 0) + 1;
+      if (this.aarActiveFloor) this.aarActiveFloor.shotsFired++;
       const ballisticSegments = SC.Ballistics.collectBallisticSegments(this.level, opaqueSegments);
 
       for (let pellet = 0; pellet < ws.pellets; pellet++) {
@@ -2728,7 +3023,11 @@
         }
       }
 
-      if (anyHit) this.srShotsHit++;
+      if (anyHit) {
+        this.srShotsHit++;
+        if (this.sweepRun) this.sweepRun.shotsHit = (this.sweepRun.shotsHit || 0) + 1;
+        if (this.aarActiveFloor) this.aarActiveFloor.shotsHit++;
+      }
     }
 
     _applyDamageToEnemy(e, rawDamage, armorPen, isHeadshot, shotAngle, viaWallBang) {
@@ -2788,6 +3087,21 @@
           sectorId: e.sectorId,
           discoveredBy: new Set(),
         });
+
+        if (SC.AAR && this.aarActiveFloor && this.player) {
+          SC.AAR.recordEvent(this.aarActiveFloor, {
+            type: 'kill',
+            x: e.x,
+            y: e.y,
+            px: this.player.x,
+            py: this.player.y,
+            t: this.mode === 'speedrun' ? this.srTimer : this.aarFloorElapsed,
+            headshot: !!isHeadshot,
+            viaWallBang: !!viaWallBang,
+            archetype: e.archetype,
+            weapon: this.weaponStats ? this.weaponStats.name : null,
+          });
+        }
 
         if (this.mode === 'sweep' && this.sweepRun) {
           const isCleanBreach = e.wasStunned && e.stunTimer > 0;
@@ -2905,6 +3219,14 @@
       civ.alive = false;
       SC.Audio.playCivilianPenalty();
       SC.Textures.stampBloodMark(this.decals, civ.x, civ.y, shotAngle);
+      if (SC.AAR && this.aarActiveFloor) {
+        SC.AAR.recordEvent(this.aarActiveFloor, {
+          type: 'civ_hit',
+          x: civ.x,
+          y: civ.y,
+          t: this.mode === 'speedrun' ? this.srTimer : this.aarFloorElapsed,
+        });
+      }
 
       if (this.mode === 'speedrun') {
         this.srCivHits++;
@@ -3364,6 +3686,20 @@
               recordedHit = this.incomingHitHistory[this.incomingHitHistory.length - 1];
             }
 
+            if (SC.AAR && this.aarActiveFloor) {
+              SC.AAR.recordEvent(this.aarActiveFloor, {
+                type: isFatal ? 'kia' : 'damage',
+                x: endX,
+                y: endY,
+                sx: e.x,
+                sy: e.y,
+                t: this.mode === 'speedrun' ? this.srTimer : this.aarFloorElapsed,
+                fatal: isFatal,
+                archetype: e.archetype,
+                weapon: e.weapon,
+              });
+            }
+
             if (isFatal) {
               if (SC.KillCam && recordedHit) {
                 this._startKillCam(recordedHit);
@@ -3419,8 +3755,19 @@
        STAIRWELL ASCENT TRANSITION (~2.2s SEQUENCE) & RUN COMPLETION
        ====================================================================== */
     _startStairwellTransition() {
+      this._finalizeActiveAarFloor(false);
+
+      // Daily Tower Summit: clearing Floor 5 completes today's seeded tower!
+      if (this.sweepRun && this.sweepRun.isDaily && this.sweepRun.floorNumber >= (this.sweepRun.dailyTotalFloors || 5)) {
+        this._finishSweepRun('daily_clear');
+        return;
+      }
+
       const nextFloor = this.sweepRun.floorNumber + 1;
-      const nextLevel = SC.Levels.buildSweepFloor(nextFloor);
+      const isDaily = !!(this.sweepRun && this.sweepRun.isDaily && SC.Daily);
+      const nextLevel = isDaily
+        ? SC.Daily.buildDailyFloor(this.sweepRun.dailyDateKey, nextFloor)
+        : SC.Levels.buildSweepFloor(nextFloor);
 
       this.transition = {
         elapsed: 0,
@@ -3509,6 +3856,12 @@
       this.flashes = [];
       this.incomingHitHistory = SC.KillCam ? SC.KillCam.createHitHistory() : [];
       this.killCam = null;
+      this._beginAarFloor(nextLevel, {
+        mode: 'sweep',
+        floorNumber: nextLevel.floorNumber,
+        isDaily: !!(this.sweepRun && this.sweepRun.isDaily),
+        dailyDateKey: this.sweepRun && this.sweepRun.isDaily ? this.sweepRun.dailyDateKey : null,
+      });
     }
 
     /* ======================================================================
@@ -3995,7 +4348,89 @@
       this._showToast(`FLOOR ${pad2(this.level.floorNumber)} ACTIVE${modStr}`, 'normal');
     }
 
+    _syncAarPlayButton() {
+      if (!this.dom.btnAarPlay) return;
+      this.dom.btnAarPlay.textContent = this.aarReplay.playing ? 'PAUSE' : 'REPLAY';
+    }
+
+    _populateDebriefAar(ratingResult) {
+      if (this.dom.debriefRating && ratingResult) {
+        this.dom.debriefRating.textContent = `GRADE ${ratingResult.grade} · ${ratingResult.label}`;
+        this.dom.debriefRating.style.color = ratingResult.color;
+      }
+
+      this.aarSelectedIdx = Math.max(0, this.aarFloors.length - 1);
+      this.aarReplay = { playing: false, t: 1.0 };
+      this._syncAarPlayButton();
+
+      if (this.dom.debriefFloorTabs) {
+        this.dom.debriefFloorTabs.innerHTML = '';
+        this.aarFloors.forEach((rec, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'seg-btn' + (idx === this.aarSelectedIdx ? ' active' : '');
+          btn.textContent = rec.label;
+          btn.addEventListener('click', () => {
+            SC.Audio.playUiClick(false);
+            this.aarSelectedIdx = idx;
+            this.aarReplay = { playing: false, t: 1.0 };
+            this._syncAarPlayButton();
+            this.dom.debriefFloorTabs.querySelectorAll('.seg-btn').forEach((b, i) => {
+              b.classList.toggle('active', i === idx);
+            });
+            this._renderDebriefBlueprint();
+          });
+          this.dom.debriefFloorTabs.appendChild(btn);
+        });
+      }
+
+      if (this.dom.btnAarPath) this.dom.btnAarPath.classList.toggle('active', this.aarLayers.path);
+      if (this.dom.btnAarShots) this.dom.btnAarShots.classList.toggle('active', this.aarLayers.shots);
+      if (this.dom.btnAarEvents) this.dom.btnAarEvents.classList.toggle('active', this.aarLayers.events);
+
+      this._renderDebriefBlueprint();
+    }
+
+    _renderDebriefBlueprint() {
+      const canvas = this.dom.debriefBlueprintCanvas;
+      if (!canvas || !SC.AAR) return;
+      const rec = this.aarFloors[this.aarSelectedIdx] || null;
+
+      // HiDPI canvas calibration
+      const cssW = 600;
+      const cssH = 390;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+      }
+
+      const dur = rec ? Math.max(0.1, rec.duration || 0) : 0;
+      const isFull = this.aarReplay.t >= 0.999 && !this.aarReplay.playing;
+      const curTime = isFull ? dur : dur * this.aarReplay.t;
+
+      if (this.dom.aarTimelineSlider) {
+        this.dom.aarTimelineSlider.value = String(Math.round(this.aarReplay.t * 1000));
+      }
+      if (this.dom.aarTimeReadout) {
+        this.dom.aarTimeReadout.textContent = `${curTime.toFixed(1)}s / ${dur.toFixed(1)}s`;
+      }
+
+      const ctx = canvas.getContext('2d');
+      SC.AAR.renderBlueprint(ctx, rec, {
+        width: cssW,
+        height: cssH,
+        dpr,
+        showPath: this.aarLayers.path,
+        showShots: this.aarLayers.shots,
+        showEvents: this.aarLayers.events,
+        maxTime: isFull ? null : curTime,
+      });
+    }
+
     _finishSpeedrun() {
+      this._finalizeActiveAarFloor(false);
+
       const missedHostiles = this.level.enemies.filter((e) => e.alive).length;
       const penalty = missedHostiles * 2.0 + this.srCivHits * 5.0;
       const rawTime = this.srTimer;
@@ -4028,6 +4463,19 @@
       SC.Armory.writeSave(this.save);
       SC.Audio.playStairwellUnlock();
 
+      const activeAar = this.aarActiveFloor;
+      const ratingResult = SC.AAR
+        ? SC.AAR.computeTacticalRating({
+            outcome: 'speedrun',
+            shotsFired: this.srShotsFired,
+            shotsHit: this.srShotsHit,
+            kills: activeAar ? activeAar.kills : 10 - missedHostiles,
+            headshots: activeAar ? activeAar.headshots : 0,
+            civHits: this.srCivHits,
+            missedHostiles,
+          })
+        : null;
+
       this.dom.debriefTitle.textContent = isNewPb ? 'NEW PERSONAL BEST' : 'KILLHOUSE COMPLETE';
       this.dom.debriefSubtitle.textContent = `${div.toUpperCase()} DIVISION · ${this.weaponStats.name}`;
       this.dom.debriefBadge.textContent = `+${scGain} SC`;
@@ -4057,27 +4505,83 @@
       }
 
       this._setState('gameover');
+      this._populateDebriefAar(ratingResult);
     }
 
     _finishSweepRun(outcome) {
+      this._finalizeActiveAarFloor(outcome === 'kia');
+
       const run = this.sweepRun || {
+        isDaily: false,
+        dailyDateKey: null,
+        dailyCodename: null,
+        dailySeedCode: null,
+        dailyTotalFloors: 5,
         floorNumber: 1,
         storiesCleared: 0,
         sectorsCleared: 0,
         hostilesNeutralized: 0,
         cleanBreaches: 0,
+        headshots: 0,
+        shotsFired: 0,
+        shotsHit: 0,
+        totalTime: 0,
         civHitsRun: 0,
         creditsEarned: 0,
         creditsFined: 0,
       };
 
-      if (outcome === 'extracted') {
+      const isDaily = !!run.isDaily;
+      const ratingResult = SC.AAR
+        ? SC.AAR.computeTacticalRating({
+            outcome,
+            shotsFired: run.shotsFired || 0,
+            shotsHit: run.shotsHit || 0,
+            kills: run.hostilesNeutralized || 0,
+            headshots: run.headshots || 0,
+            cleanBreaches: run.cleanBreaches || 0,
+            civHits: run.civHitsRun || 0,
+            floorsCleared: run.storiesCleared || 0,
+          })
+        : { grade: 'B', label: 'SOLID', color: '#8a9a6b', accuracyPct: 100 };
+
+      let dailyRecordNote = '';
+      if (isDaily && SC.Daily && run.dailyDateKey) {
+        const completed = outcome === 'daily_clear';
+        if (completed) {
+          const prevRec = this.save.daily && this.save.daily.records && this.save.daily.records[run.dailyDateKey];
+          const summitBonus = prevRec && prevRec.completed ? 60 : 150;
+          run.creditsEarned += summitBonus;
+          this.save.credits += summitBonus;
+          dailyRecordNote = prevRec && prevRec.completed ? ' · REPEAT SUMMIT +60 SC' : ' · FIRST DAILY CLEAR +150 SC';
+        }
+        const netBeforeSave = run.creditsEarned - run.creditsFined;
+        const res = SC.Daily.recordDailyAttempt(this.save, run.dailyDateKey, {
+          floorsCleared: run.storiesCleared,
+          completed,
+          totalTime: run.totalTime || 0,
+          rating: ratingResult.grade,
+          netSc: netBeforeSave,
+          weapon: this.weaponStats ? this.weaponStats.name : 'MP9-S',
+        });
+        if (res.isNewBest && !dailyRecordNote) {
+          dailyRecordNote = ' · NEW DAILY BEST';
+        }
+      }
+
+      if (outcome === 'daily_clear') {
+        SC.Audio.playStairwellUnlock();
+        this.dom.debriefTitle.textContent = 'DAILY TOWER CLEARED';
+        this.dom.debriefSubtitle.textContent = `${run.dailyDateKey} · ${run.dailyCodename} · 5/5 FLOORS${dailyRecordNote}`;
+      } else if (outcome === 'extracted') {
         const extractBonus = Math.round(20 * run.storiesCleared);
         run.creditsEarned += extractBonus;
         this.save.credits += extractBonus;
         SC.Audio.playStairwellUnlock();
         this.dom.debriefTitle.textContent = 'EXTRACTION CONFIRMED';
-        this.dom.debriefSubtitle.textContent = `EXFILTRATED AFTER FLOOR ${pad2(run.floorNumber)}`;
+        this.dom.debriefSubtitle.textContent = isDaily
+          ? `DAILY ${run.dailyDateKey} · EXFILTRATED AFTER F${pad2(run.floorNumber)}${dailyRecordNote}`
+          : `EXFILTRATED AFTER FLOOR ${pad2(run.floorNumber)}`;
       } else if (outcome === 'compromised') {
         SC.Audio.playCivilianPenalty();
         this.dom.debriefTitle.textContent = 'MISSION COMPROMISED';
@@ -4085,14 +4589,21 @@
       } else {
         SC.Audio.playPlayerHurt();
         this.dom.debriefTitle.textContent = 'OPERATOR DOWN';
-        this.dom.debriefSubtitle.textContent = `KIA ON FLOOR ${pad2(run.floorNumber)} · ${this.level.difficulty.tier}`;
+        this.dom.debriefSubtitle.textContent = isDaily
+          ? `DAILY ${run.dailyDateKey} · KIA ON F${pad2(run.floorNumber)}/${pad2(run.dailyTotalFloors || 5)} · ${this.level.difficulty.tier}`
+          : `KIA ON FLOOR ${pad2(run.floorNumber)} · ${this.level.difficulty.tier}`;
       }
 
       SC.Armory.writeSave(this.save);
       const netSc = run.creditsEarned - run.creditsFined;
       this.dom.debriefBadge.textContent = `${netSc >= 0 ? '+' : ''}${netSc} SC`;
       this.dom.btnDebriefWb.classList.remove('hidden');
-      if (outcome === 'kia') {
+      if (isDaily) {
+        this.dom.btnDebriefRetry.textContent = 'RETRY DAILY';
+        this.dom.btnDebriefRetry.classList.remove('hidden');
+        this.dom.btnDebriefMenu.classList.remove('btn-primary');
+        this.dom.btnDebriefMenu.classList.add('btn-ghost');
+      } else if (outcome === 'kia') {
         // Sweep Mode KIA: allow instant retry from Floor 1
         this.dom.btnDebriefRetry.textContent = 'RETRY FROM F1';
         this.dom.btnDebriefRetry.classList.remove('hidden');
@@ -4104,16 +4615,36 @@
         this.dom.btnDebriefMenu.classList.add('btn-primary');
       }
 
+      const accPct = run.shotsFired > 0 ? Math.round((run.shotsHit / run.shotsFired) * 100) : 100;
+      const floorsLabel = isDaily ? `${run.storiesCleared} / ${run.dailyTotalFloors || 5}` : `${run.storiesCleared}`;
       this.dom.debriefMetrics.innerHTML =
-        `<div class="metric-cell"><div class="metric-label">STORIES CLEARED</div><div class="metric-value">${run.storiesCleared}</div></div>` +
-        `<div class="metric-cell"><div class="metric-label">SECTORS CLEARED</div><div class="metric-value">${run.sectorsCleared}</div></div>` +
-        `<div class="metric-cell"><div class="metric-label">HOSTILES NEUTRALIZED</div><div class="metric-value">${run.hostilesNeutralized}</div></div>` +
-        `<div class="metric-cell"><div class="metric-label">CLEAN BREACHES</div><div class="metric-value">${run.cleanBreaches}</div></div>` +
+        `<div class="metric-cell"><div class="metric-label">${isDaily ? 'DAILY FLOORS' : 'STORIES CLEARED'}</div><div class="metric-value">${floorsLabel}</div></div>` +
+        `<div class="metric-cell"><div class="metric-label">RUN TIME</div><div class="metric-value">${formatTime(run.totalTime || 0)}</div></div>` +
+        `<div class="metric-cell"><div class="metric-label">HOSTILES / HS</div><div class="metric-value">${run.hostilesNeutralized} <span style="font-size:12px;color:#c9a24b">(${run.headshots || 0} HS)</span></div></div>` +
+        `<div class="metric-cell"><div class="metric-label">ACCURACY / BREACH</div><div class="metric-value">${accPct}% · ${run.cleanBreaches}</div></div>` +
         `<div class="metric-cell"><div class="metric-label">CIVILIAN PENALTIES</div><div class="metric-value" style="color:${run.civHitsRun > 0 ? '#b84444' : '#6ba85a'}">${run.civHitsRun}</div></div>` +
         `<div class="metric-cell"><div class="metric-label">WALLET BALANCE</div><div class="metric-value" style="color:#c9a24b">${this.save.credits} SC</div></div>`;
 
-      this.dom.debriefSplits.classList.add('hidden');
+      // Per-floor tactical log breakdown
+      if (this.aarFloors.length > 0) {
+        this.dom.debriefSplits.classList.remove('hidden');
+        this.dom.debriefSplits.innerHTML = '<div class="wb-section-label">FLOOR-BY-FLOOR AFTER-ACTION LOG</div>';
+        for (const fl of this.aarFloors) {
+          const row = document.createElement('div');
+          row.className = 'split-row';
+          const statusColor = fl.kia ? '#ef4444' : fl.cleared ? '#6ba85a' : '#c9a24b';
+          const statusTag = fl.kia ? 'KIA' : fl.cleared ? 'CLEAR' : 'PARTIAL';
+          row.innerHTML =
+            `<span>${fl.label} · ${fl.layoutName}</span>` +
+            `<span>${fl.kills}/${fl.totalEnemies} · ${fl.duration.toFixed(1)}s · <strong style="color:${statusColor}">${statusTag}</strong></span>`;
+          this.dom.debriefSplits.appendChild(row);
+        }
+      } else {
+        this.dom.debriefSplits.classList.add('hidden');
+      }
+
       this._setState('gameover');
+      this._populateDebriefAar(ratingResult);
     }
 
     /* ======================================================================
@@ -4125,6 +4656,14 @@
       if (!p || !this.level) return;
 
       this.elapsedTime += dt;
+      this.aarFloorElapsed += dt;
+      if (this.mode === 'sweep' && this.sweepRun) {
+        this.sweepRun.totalTime = (this.sweepRun.totalTime || 0) + dt;
+      }
+      if (SC.AAR && this.aarActiveFloor) {
+        const sampleT = this.mode === 'speedrun' ? this.srTimer : this.aarFloorElapsed;
+        SC.AAR.samplePathPoint(this.aarActiveFloor, p.x, p.y, sampleT, false);
+      }
 
       // Hitstop freeze keeps visual flashes/camera shake ticking while sim pauses briefly
       if (this.hitstopTimer > 0) {
@@ -4376,11 +4915,22 @@
         const total = this.level.enemies.length;
         const cleared = this.level.enemies.filter((e) => !e.alive).length;
         const diff = this.level.difficulty;
-        this.dom.hudModeReadout.textContent = `F${this.level.floorNumber} · ${diff.tier} · ${cleared}/${total}`;
+        const isDaily = !!(this.sweepRun && this.sweepRun.isDaily);
+        const floorPrefix = isDaily
+          ? `DAILY F${this.level.floorNumber}/${this.sweepRun.dailyTotalFloors || 5}`
+          : `F${this.level.floorNumber}`;
+        this.dom.hudModeReadout.textContent = `${floorPrefix} · ${diff.tier} · ${cleared}/${total}`;
         this.dom.hudModeReadout.style.color = diff.color;
-        this.dom.hudSubReadout.textContent = this.level.modifier
-          ? `${this.level.modifier} · ${this.save.credits} SC`
-          : `${this.save.credits} SC`;
+        if (isDaily) {
+          const timerStr = formatTime(this.sweepRun.totalTime || 0);
+          this.dom.hudSubReadout.textContent = this.level.modifier
+            ? `${timerStr} · ${this.level.modifier} · ${this.save.credits} SC`
+            : `${timerStr} · ${this.sweepRun.dailyCodename || 'DAILY'} · ${this.save.credits} SC`;
+        } else {
+          this.dom.hudSubReadout.textContent = this.level.modifier
+            ? `${this.level.modifier} · ${this.save.credits} SC`
+            : `${this.save.credits} SC`;
+        }
         this.dom.hudSplitDelta.textContent = '';
       } else {
         this.dom.hudModeReadout.textContent = formatTime(this.srTimer);
@@ -5147,6 +5697,13 @@
 
       if (this.activeModal === 'workbench') {
         this._renderWorkbenchPreview(dt);
+      } else if (this.state === 'gameover' && this.activeModal === null && this.aarReplay && this.aarReplay.playing) {
+        this.aarReplay.t = Math.min(1, this.aarReplay.t + dt / 5.5);
+        if (this.aarReplay.t >= 1) {
+          this.aarReplay.playing = false;
+          this._syncAarPlayButton();
+        }
+        this._renderDebriefBlueprint();
       } else if (this.activeModal !== null || this.state === 'paused' || this.state === 'gameover') {
         // Keep background canvas static while modal overlay is open so CPU stays idle and responsive
       } else if (this.state === 'title') {

@@ -21,7 +21,7 @@ const sandbox: Record<string, any> = {
 };
 sandbox.globalThis = sandbox;
 
-for (const file of ['armory.js', 'lighting.js', 'levels.js']) {
+for (const file of ['armory.js', 'lighting.js', 'levels.js', 'aar.js']) {
   const code = fs.readFileSync(path.join(rootDir, file), 'utf8');
   vm.runInNewContext(code, sandbox, { filename: file });
 }
@@ -919,3 +919,158 @@ test('Room hostile clearing tracks physical enemy movement across sectors withou
     'Destination room S-B is NOT clear while the enemy physically stands inside it'
   );
 });
+
+test('Daily Tower deterministic seeding produces identical 5-story buildings per date and distinct buildings across dates', () => {
+  const d1 = '2026-12-19';
+  const d2 = '2026-12-20';
+
+  // Identical date + floor always produces identical seed and floor geometry
+  const seedA = SC.Daily.hashDailySeed(d1, 3);
+  const seedB = SC.Daily.hashDailySeed(d1, 3);
+  const seedNextDay = SC.Daily.hashDailySeed(d2, 3);
+  const seedFloor4 = SC.Daily.hashDailySeed(d1, 4);
+
+  assert.equal(seedA, seedB);
+  assert.notEqual(seedA, seedNextDay);
+  assert.notEqual(seedA, seedFloor4);
+
+  const f3First = SC.Daily.buildDailyFloor(d1, 3);
+  const f3Replay = SC.Daily.buildDailyFloor(d1, 3);
+  assert.equal(f3First.isDaily, true);
+  assert.equal(f3First.dailyDateKey, d1);
+  assert.equal(f3First.layoutName, f3Replay.layoutName);
+  assert.equal(f3First.modifier, f3Replay.modifier);
+  assert.equal(f3First.enemies.length, f3Replay.enemies.length);
+  assert.deepEqual(
+    f3First.enemies.map((e: any) => ({ x: Math.round(e.x), y: Math.round(e.y), arch: e.archetype })),
+    f3Replay.enemies.map((e: any) => ({ x: Math.round(e.x), y: Math.round(e.y), arch: e.archetype }))
+  );
+
+  // Manifest builds all 5 floors cleanly with zero hostiles in Stairwell or Lobby
+  const manifest = SC.Daily.buildDailyTowerManifest(d1, 5);
+  assert.equal(manifest.floors.length, 5);
+  assert.ok(manifest.codename.startsWith('OP '));
+  assert.equal(manifest.seedCode.length, 6);
+  for (let f = 1; f <= 5; f++) {
+    const lvl = SC.Daily.buildDailyFloor(d1, f);
+    const stair = lvl.sectors.find((s: any) => s.archetype === 'STAIRWELL');
+    const lobby = lvl.sectors.find((s: any) => s.archetype === 'LOBBY');
+    assert.equal(
+      lvl.enemies.filter((e: any) => e.sectorId === stair.id || e.sectorId === lobby.id).length,
+      0,
+      `Daily Floor ${f} must never spawn hostiles inside Lobby or locked Stairwell`
+    );
+  }
+});
+
+test('Daily Tower save persistence tracks attempts, first clear bonus flag, and fastest clear PB cleanly', () => {
+  const save = SC.Armory.mergeSave({ credits: 200 });
+  assert.ok(save.daily && typeof save.daily.records === 'object');
+
+  const dateKey = '2026-12-19';
+  // Attempt 1: partial 3/5 floors
+  const r1 = SC.Daily.recordDailyAttempt(save, dateKey, {
+    floorsCleared: 3,
+    completed: false,
+    totalTime: 142.5,
+    rating: 'B',
+    netSc: 180,
+    weapon: 'MP9-S',
+  });
+  assert.equal(r1.isFirstClear, false);
+  assert.equal(r1.isNewBest, true);
+  assert.equal(save.daily.records[dateKey].bestFloors, 3);
+  assert.equal(save.daily.records[dateKey].attempts, 1);
+
+  // Attempt 2: full 5/5 clear -> triggers isFirstClear
+  const r2 = SC.Daily.recordDailyAttempt(save, dateKey, {
+    floorsCleared: 5,
+    completed: true,
+    totalTime: 245.2,
+    rating: 'A',
+    netSc: 490,
+    weapon: 'MK18',
+  });
+  assert.equal(r2.isFirstClear, true);
+  assert.equal(r2.isNewBest, true);
+  assert.equal(save.daily.records[dateKey].completed, true);
+  assert.equal(save.daily.records[dateKey].bestTime, 245.2);
+  assert.equal(save.daily.records[dateKey].bestRating, 'A');
+
+  // Attempt 3: faster 5/5 clear -> updates PB time & grade, NOT first clear
+  const r3 = SC.Daily.recordDailyAttempt(save, dateKey, {
+    floorsCleared: 5,
+    completed: true,
+    totalTime: 198.4,
+    rating: 'S',
+    netSc: 410,
+    weapon: 'MK18',
+  });
+  assert.equal(r3.isFirstClear, false);
+  assert.equal(r3.isNewBest, true);
+  assert.equal(save.daily.records[dateKey].bestTime, 198.4);
+  assert.equal(save.daily.records[dateKey].bestRating, 'S');
+  assert.equal(save.daily.records[dateKey].attempts, 3);
+});
+
+test('Tactical After-Action Blueprint records path/events, scrubs timeline accurately, fits aspect ratio, and grades runs transparently', () => {
+  const lvl = SC.Daily.buildDailyFloor('2026-12-19', 1);
+  const rec = SC.AAR.createFloorRecord(lvl, { mode: 'sweep', floorNumber: 1, isDaily: true });
+
+  // Path sampling deduplicates micro jitter and records meaningful strides
+  assert.equal(SC.AAR.samplePathPoint(rec, 100, 100, 0, true), true);
+  assert.equal(SC.AAR.samplePathPoint(rec, 103, 102, 0.1, false), false);
+  assert.equal(SC.AAR.samplePathPoint(rec, 125, 100, 1.0, false), true);
+  assert.equal(SC.AAR.samplePathPoint(rec, 180, 140, 2.0, false), true);
+  assert.equal(rec.path.length, 3);
+
+  // Events update floor counters cleanly
+  SC.AAR.recordEvent(rec, { type: 'breach', x: 140, y: 110, t: 0.8 });
+  SC.AAR.recordEvent(rec, { type: 'kill', x: 200, y: 150, px: 125, py: 100, t: 1.4, headshot: true });
+  SC.AAR.recordEvent(rec, { type: 'kia', x: 180, y: 140, sx: 260, sy: 140, t: 2.0, fatal: true });
+  SC.AAR.finalizeFloorRecord(rec, lvl, { duration: 2.0, playerX: 180, playerY: 140, kia: true });
+
+  assert.equal(rec.breaches, 1);
+  assert.equal(rec.kills, 1);
+  assert.equal(rec.headshots, 1);
+  assert.equal(rec.kia, true);
+
+  // Timeline filter at t=1.0 includes breach (0.8s) but hides kill (1.4s) & kia (2.0s)
+  const mid = SC.AAR.filterRecordByTime(rec, 1.0);
+  assert.equal(mid.events.length, 1);
+  assert.equal(mid.events[0].type, 'breach');
+  assert.equal(mid.path.length, 2);
+
+  // Blueprint transform preserves world bounds inside canvas margins without clipping
+  const tf = SC.AAR.computeBlueprintTransform(rec, 600, 390, 28);
+  assert.ok(tf.scale > 0);
+  assert.ok(tf.offsetX >= 27);
+  assert.ok(tf.offsetY >= 27);
+  assert.ok(tf.offsetX + tf.drawW <= 600 - 27);
+  assert.ok(tf.offsetY + tf.drawH <= 390 - 25);
+
+  // Transparent rating rewards clean daily clear with high accuracy, penalizes civilian hits
+  const gradeS = SC.AAR.computeTacticalRating({
+    outcome: 'daily_clear',
+    shotsFired: 40,
+    shotsHit: 36,
+    kills: 35,
+    headshots: 18,
+    cleanBreaches: 3,
+    civHits: 0,
+    floorsCleared: 5,
+  });
+  assert.equal(gradeS.grade, 'S');
+
+  const gradeBad = SC.AAR.computeTacticalRating({
+    outcome: 'compromised',
+    shotsFired: 50,
+    shotsHit: 10,
+    kills: 4,
+    headshots: 0,
+    civHits: 3,
+    floorsCleared: 0,
+  });
+  assert.equal(gradeBad.grade, 'D');
+});
+

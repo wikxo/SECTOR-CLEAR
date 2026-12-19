@@ -1198,27 +1198,199 @@ body[data-modal="open"] #game-canvas {
   width: min(580px, 100%);
 }
 
+.debrief-panel-wide {
+  width: min(1080px, 100%);
+  padding: 20px 24px;
+}
+
+.debrief-panel-wide .panel-header {
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+}
+
+.debrief-header-right {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.debrief-rating {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--accent-olive);
+}
+
+.debrief-sep {
+  color: var(--text-dim);
+}
+
+.debrief-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(280px, 1fr);
+  gap: 18px;
+  align-items: start;
+  margin-bottom: 16px;
+}
+
+.debrief-blueprint-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.aar-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.aar-canvas-frame {
+  background: #081018;
+  border: 1px solid #28384a;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+#debrief-blueprint-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 600 / 390;
+  background: #081018;
+}
+
+.aar-scrubber-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.aar-scrubber-bar input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent-olive);
+  cursor: pointer;
+}
+
+.aar-time-readout {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  min-width: 86px;
+  text-align: right;
+}
+
+.aar-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  color: var(--text-muted);
+}
+
+.aar-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.aar-swatch {
+  display: inline-block;
+}
+
+.aar-swatch-path {
+  width: 16px;
+  height: 0;
+  border-top: 2px dashed #c9d9a4;
+}
+
+.aar-swatch-breach {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid #5ec2d6;
+  transform: rotate(45deg);
+}
+
+.aar-swatch-kill {
+  width: 8px;
+  height: 2px;
+  background: #8fd17a;
+}
+
+.aar-swatch-hs {
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid #e6bc5a;
+  border-radius: 50%;
+}
+
+.aar-swatch-kia {
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid #ef4444;
+  border-radius: 50%;
+}
+
+.debrief-stats-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
 .debrief-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  margin-bottom: 18px;
 }
 
 .debrief-splits {
-  margin-bottom: 18px;
   padding: 10px 12px;
   background: #0c0f13;
   border: 1px solid #1e2329;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 224px;
+  overflow-y: auto;
+}
+
+.debrief-actions {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hair);
 }
 
 .split-row {
   display: flex;
   justify-content: space-between;
-  font-size: 12px;
+  gap: 10px;
+  font-size: 11px;
+}
+
+/* Daily Tower Briefing Modal */
+.daily-panel {
+  width: min(820px, 100%);
+}
+
+.daily-manifest-table {
+  margin-bottom: 16px;
+}
+
+.daily-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hair);
 }
 
 /* ==========================================================================
@@ -1368,6 +1540,9 @@ body[data-modal="open"] #game-canvas {
     grid-template-columns: auto 1fr;
     gap: 14px;
   }
+  .debrief-body {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 720px) {
@@ -1390,6 +1565,10 @@ body[data-modal="open"] #game-canvas {
   .speedrun-summary,
   .debrief-grid {
     grid-template-columns: 1fr;
+  }
+  .daily-footer-row {
+    flex-direction: column;
+    align-items: stretch;
   }
   #wb-preview-canvas {
     width: 100%;
